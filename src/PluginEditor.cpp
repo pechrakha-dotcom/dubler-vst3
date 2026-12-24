@@ -1,251 +1,478 @@
 #include "PluginEditor.h"
 
 namespace {
-const juce::Colour kBgDark     (0xff0f1218);
-const juce::Colour kBgCard     (0xff171c26);
-const juce::Colour kBgInput    (0xff212836);
-const juce::Colour kBorder     (0xff2a3346);
-const juce::Colour kTextMain   (0xfff1f5f9);
-const juce::Colour kTextMuted  (0xff94a3b8);
-const juce::Colour kCyan       (0xff22d3ee);
-const juce::Colour kGreen      (0xff10b981);
-const juce::Colour kAmber      (0xfff59e0b);
-const juce::Colour kRed        (0xffef4444);
-
-inline bool isBlackPc(int pc) {
-    return pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10;
-}
+const juce::Colour kBgObsidian (0xff111216);
+const juce::Colour kBgMidnight (0xff0c101a);
+const juce::Colour kSurface    (0xff16181d);
+const juce::Colour kSurfaceAlt (0xff1d2028);
+const juce::Colour kBorder     (0xff272b35);
+const juce::Colour kDivider    (0xff21242d);
+const juce::Colour kAmber      (0xfff0b35a);
+const juce::Colour kAmberDim   (0xff78592d);
+const juce::Colour kRed        (0xffe8635a);
+const juce::Colour kRedBg      (0xff241618);
+const juce::Colour kGreen      (0xff34d399);
+const juce::Colour kTextMain   (0xfff2f4f8);
+const juce::Colour kTextMuted  (0xff8e95a5);
+const juce::Colour kTextDim    (0xff525866);
 } // namespace
 
+// ── Custom Flat Studio LookAndFeel ───────────────────────────────────────────
+void DublerVoxLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int width, int height,
+                                            float sliderPos, float, float,
+                                            juce::Slider::SliderStyle, juce::Slider&) {
+    const float trackH = 4.0f;
+    const float cy = static_cast<float>(y) + static_cast<float>(height) * 0.5f;
+    g.setColour(kBorder);
+    g.fillRoundedRectangle(static_cast<float>(x), cy - trackH * 0.5f, static_cast<float>(width), trackH, 2.0f);
+
+    const float fillW = std::max(0.0f, sliderPos - static_cast<float>(x));
+    g.setColour(kAmber);
+    g.fillRoundedRectangle(static_cast<float>(x), cy - trackH * 0.5f, fillW, trackH, 2.0f);
+}
+
+void DublerVoxLookAndFeel::drawComboBox(juce::Graphics& g, int width, int height, bool,
+                                        int, int, int, int, juce::ComboBox& box) {
+    auto bounds = juce::Rectangle<float>(0.5f, 0.5f, static_cast<float>(width) - 1.0f, static_cast<float>(height) - 1.0f);
+    if (box.getProperties().contains("rowless")) {
+        // Clean right-aligned inline dropdown inside a row box
+    } else {
+        g.setColour(kSurface);
+        g.fillRoundedRectangle(bounds, 6.0f);
+        g.setColour(kBorder);
+        g.drawRoundedRectangle(bounds, 6.0f, 1.0f);
+    }
+
+    // Small minimal caret arrow
+    juce::Path p;
+    const float ax = static_cast<float>(width) - 14.0f;
+    const float ay = static_cast<float>(height) * 0.5f - 1.5f;
+    p.startNewSubPath(ax, ay);
+    p.lineTo(ax + 3.5f, ay + 3.5f);
+    p.lineTo(ax + 7.0f, ay);
+    g.setColour(kTextMuted);
+    g.strokePath(p, juce::PathStrokeType(1.4f));
+}
+
+void DublerVoxLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& btn,
+                                                const juce::Colour& bg, bool hovered, bool down) {
+    auto bounds = btn.getLocalBounds().toFloat().reduced(0.5f);
+    auto col = bg;
+    if (down) col = col.brighter(0.14f);
+    else if (hovered) col = col.brighter(0.08f);
+
+    float radius = btn.getProperties().contains("pill") ? 8.0f : 7.0f;
+    g.setColour(col);
+    g.fillRoundedRectangle(bounds, radius);
+
+    if (btn.getProperties().contains("borderColour")) {
+        g.setColour(juce::Colour::fromString(btn.getProperties()["borderColour"].toString()));
+        g.drawRoundedRectangle(bounds, radius, 1.0f);
+    } else if (!btn.getProperties().contains("noBorder")) {
+        g.setColour(kBorder);
+        g.drawRoundedRectangle(bounds, radius, 1.0f);
+    }
+}
+
+// ── DublerAudioProcessorEditor ───────────────────────────────────────────────
 DublerAudioProcessorEditor::DublerAudioProcessorEditor(DublerAudioProcessor& p)
     : AudioProcessorEditor(&p), processor_(p) {
-    setSize(880, 588);
+    setLookAndFeel(&lnf_);
+    setSize(960, 600);
 
-    // Header buttons
-    btnMicHelp_.setColour(juce::TextButton::buttonColourId, kBgInput);
-    btnMicHelp_.setColour(juce::TextButton::textColourOffId, kAmber);
-    btnMicHelp_.onClick = [this] {
-        juce::AlertWindow::showMessageBoxAsync(
-            juce::AlertWindow::InfoIcon,
-            "FL Studio Microphone Setup Checklist",
-            "1. FL Studio -> Options -> Audio settings:\n"
-            "   Device = FL Studio ASIO (or ASIO4ALL)\n"
-            "   Click 'Show ASIO panel' -> Input = Your Microphone!\n\n"
-            "2. Load DublerPy on a MIXER Track (NOT Channel Rack!).\n"
-            "   Top-right of that Mixer Track -> Input dropdown -> pick 'In 1' (or Mic).\n"
-            "   Keep input mode on 'External input only' / armed.\n\n"
-            "3. Windows Settings -> Privacy & security -> Microphone:\n"
-            "   Turn ON 'Microphone access' AND 'Let desktop apps access your mic'.\n\n"
-            "4. MIDI Routing inside FL Studio (no loopMIDI needed):\n"
-            "   DublerPy Gear Icon -> Settings -> MIDI Output Port = 1\n"
-            "   Synth / FPC Gear Icon -> Settings -> MIDI Input Port = 1\n\n"
-            "5. If mic level is low, raise 'Input Gain' (+6 to +18 dB) and lower 'Noise Gate'!");
+    // Header controls
+    cbPreset_.addItemList(DublerAudioProcessor::getPresetNames(), 1);
+    cbPreset_.setSelectedId(1, juce::dontSendNotification);
+    cbPreset_.setColour(juce::ComboBox::textColourId, kTextMain);
+    cbPreset_.onChange = [this] {
+        int idx = cbPreset_.getSelectedItemIndex();
+        if (idx >= 0) {
+            processor_.applyPreset(idx);
+            cbSetPreset_.setSelectedItemIndex(idx, juce::dontSendNotification);
+        }
     };
-    addAndMakeVisible(btnMicHelp_);
+    addAndMakeVisible(cbPreset_);
 
-    btnTest_.setColour(juce::TextButton::buttonColourId, kBgInput);
-    btnTest_.setColour(juce::TextButton::textColourOffId, kTextMain);
-    btnTest_.onClick = [this] { processor_.requestTestC4(); };
-    addAndMakeVisible(btnTest_);
+    auto styleHeaderBtn = [this](juce::TextButton& b, const juce::Colour& bg, const juce::Colour& fg, bool pill = false) {
+        b.setColour(juce::TextButton::buttonColourId, bg);
+        b.setColour(juce::TextButton::textColourOffId, fg);
+        if (pill) b.getProperties().set("pill", true);
+        addAndMakeVisible(b);
+    };
 
-    btnPanic_.setColour(juce::TextButton::buttonColourId, kRed);
-    btnPanic_.setColour(juce::TextButton::textColourOffId, kTextMain);
+    styleHeaderBtn(btnUndo_, kSurface, kTextMain);
+    btnUndo_.onClick = [this] { processor_.undoManager.undo(); };
+
+    styleHeaderBtn(btnBypass_, kSurface, kTextMain);
+    btnBypass_.onClick = [this] {
+        bool next = !processor_.isBypassed();
+        processor_.setBypassed(next);
+        btnBypass_.setColour(juce::TextButton::buttonColourId, next ? kAmberDim : kSurface);
+        btnBypass_.setColour(juce::TextButton::textColourOffId, next ? kTextMain : kTextMain);
+    };
+
+    styleHeaderBtn(btnPanic_, kSurface, kTextMain);
     btnPanic_.onClick = [this] { processor_.requestPanic(); };
-    addAndMakeVisible(btnPanic_);
 
-    btnMonitor_.setColour(juce::ToggleButton::textColourId, kTextMuted);
-    addAndMakeVisible(btnMonitor_);
-    buttonAtts_.push_back(std::make_unique<ButtonAtt>(processor_.apvts, "monitorDry", btnMonitor_));
+    styleHeaderBtn(btnSettings_, kSurface, kTextMain);
+    btnSettings_.onClick = [this] {
+        showSettings_ = !showSettings_;
+        updateViewVisibility();
+        repaint();
+    };
 
-    btnLegato_.setColour(juce::ToggleButton::textColourId, kTextMuted);
-    addAndMakeVisible(btnLegato_);
-    buttonAtts_.push_back(std::make_unique<ButtonAtt>(processor_.apvts, "legato", btnLegato_));
+    styleHeaderBtn(btnLive_, kAmber, kBgObsidian, true);
+    btnLive_.getProperties().set("noBorder", true);
+    btnLive_.onClick = [this] {
+        bool next = !processor_.isLiveEnabled();
+        processor_.setLiveEnabled(next);
+        btnLive_.setButtonText(next ? "LIVE" : "PAUSED");
+        btnLive_.setColour(juce::TextButton::buttonColourId, next ? kAmber : kSurface);
+        btnLive_.setColour(juce::TextButton::textColourOffId, next ? kBgObsidian : kTextMuted);
+    };
 
-    // Combos
+    // Left INPUT Column
+    setupFlatCombo(cbInputCh_, "inputChannel", {"Auto (L/R)", "Mono 1 (L)", "Mono 2 (R)", "Sum L+R"});
+    setupMinimalSlider(slInputGain_);
+    sliderAtts_.push_back(std::make_unique<SliderAtt>(processor_.apvts, "inputGainDb", slInputGain_));
+    setupMinimalSlider(slGate_);
+    sliderAtts_.push_back(std::make_unique<SliderAtt>(processor_.apvts, "gateDb", slGate_));
+    setupMinimalSlider(slSens_);
+    sliderAtts_.push_back(std::make_unique<SliderAtt>(processor_.apvts, "confidence", slSens_));
+    setupMinimalSlider(slSmooth_);
+    sliderAtts_.push_back(std::make_unique<SliderAtt>(processor_.apvts, "debounceMs", slSmooth_));
+
+    setupFlatCombo(cbMode_, "mode", {"Melody", "Beatbox", "Both"});
+
+    // Right MELODY / MIDI Column (inline rowless dropdowns!)
     juce::StringArray scales;
     for (const auto& s : dubler::getScales()) scales.add(s.name);
+    juce::StringArray octaves{"-3", "-2", "-1", "0", "+1", "+2", "+3"};
+    juce::StringArray midiChs;
+    for (int i = 1; i <= 16; ++i) midiChs.add("Port 1 · Ch " + juce::String(i));
 
-    setupCombo(cbMode_, "mode", {"Melody", "Beatbox", "Both"});
-    setupCombo(cbKey_, "keyRoot", {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"});
-    setupCombo(cbScale_, "scale", scales);
-    setupCombo(cbChord_, "chordMode", {"Off", "Power (5th)", "Triad", "Seventh"});
-    setupCombo(cbBendMode_, "bendMode", {"Off", "Vibrato", "Free"});
-    setupCombo(cbBendRange_, "bendRange", {"±2", "±12", "±24"});
-    setupCombo(cbCcMode_, "ccMode", {"Off", "Vol->CC11", "Vol->CC1", "Vowel->CC74"});
-    setupCombo(cbInputCh_, "inputChannel", {"Auto", "In 1 (L)", "In 2 (R)", "Sum L+R"});
-
-    auto initLbl = [this](juce::Label& l, const juce::String& t) {
-        l.setText(t, juce::dontSendNotification);
-        l.setColour(juce::Label::textColourId, kTextMuted);
-        l.setFont(juce::Font(juce::FontOptions(11.5f)));
-        addAndMakeVisible(l);
+    auto makeRowCombo = [this](juce::ComboBox& cb, const juce::String& id, const juce::StringArray& items) {
+        cb.getProperties().set("rowless", true);
+        cb.setJustificationType(juce::Justification::centredRight);
+        cb.setColour(juce::ComboBox::textColourId, kTextMain);
+        cb.setColour(juce::ComboBox::backgroundColourId, juce::Colours::transparentBlack);
+        cb.setColour(juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
+        setupFlatCombo(cb, id, items);
     };
-    initLbl(lblMode_, "Mode");
-    initLbl(lblKey_, "Key");
-    initLbl(lblScale_, "Scale");
-    initLbl(lblChord_, "Chord");
-    initLbl(lblBend_, "Pitch Bend / Range");
-    initLbl(lblCc_, "Expression CC");
-    initLbl(lblInputCh_, "Input Ch");
 
-    // Sliders
-    setupSlider(slInputGain_, lblInputGain_, "Input Gain", " dB");
-    sliderAtts_.push_back(std::make_unique<SliderAtt>(processor_.apvts, "inputGainDb", slInputGain_));
+    makeRowCombo(cbKey_, "keyRoot", {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"});
+    makeRowCombo(cbScale_, "scale", scales);
+    makeRowCombo(cbOctave_, "octave", octaves);
+    makeRowCombo(cbBendMode_, "bendMode", {"Off", "Vibrato", "Free"});
+    makeRowCombo(cbVelocity_, "velocityMode", {"Dynamic", "Soft", "Hard", "Fixed"});
+    makeRowCombo(cbChord_, "chordMode", {"Off", "Power (5th)", "Triad", "Seventh"});
+    makeRowCombo(cbMidiCh_, "midiChannel", midiChs);
 
-    setupSlider(slGate_, lblGate_, "Noise Gate", " dB");
-    sliderAtts_.push_back(std::make_unique<SliderAtt>(processor_.apvts, "gateDb", slGate_));
+    // Bottom REC / Drag MIDI controls
+    btnRecMidi_.setColour(juce::TextButton::buttonColourId, kRedBg);
+    btnRecMidi_.setColour(juce::TextButton::textColourOffId, kRed);
+    btnRecMidi_.getProperties().set("borderColour", "ff7f3633");
+    btnRecMidi_.onClick = [this] {
+        bool next = !processor_.isRecording();
+        processor_.setRecording(next);
+        btnRecMidi_.setButtonText(next ? "STOP REC" : "REC MIDI");
+        btnRecMidi_.setColour(juce::TextButton::buttonColourId, next ? kRed : kRedBg);
+        btnRecMidi_.setColour(juce::TextButton::textColourOffId, next ? kTextMain : kRed);
+    };
+    addAndMakeVisible(btnRecMidi_);
 
-    setupSlider(slConf_, lblConf_, "Confidence", "");
-    sliderAtts_.push_back(std::make_unique<SliderAtt>(processor_.apvts, "confidence", slConf_));
+    btnDragMidi_.setColour(juce::TextButton::buttonColourId, juce::Colours::transparentBlack);
+    btnDragMidi_.setColour(juce::TextButton::textColourOffId, kTextMain);
+    btnDragMidi_.getProperties().set("noBorder", true);
+    btnDragMidi_.onClick = [this] { handleSaveOrDragMidi(); };
+    addAndMakeVisible(btnDragMidi_);
 
-    setupSlider(slDebounce_, lblDebounce_, "Stability", " ms");
-    sliderAtts_.push_back(std::make_unique<SliderAtt>(processor_.apvts, "debounceMs", slDebounce_));
+    // ── Settings View Controls ───────────────────────────────────────────────
+    btnCloseSettings_.setColour(juce::TextButton::buttonColourId, kSurface);
+    btnCloseSettings_.setColour(juce::TextButton::textColourOffId, kTextMain);
+    btnCloseSettings_.onClick = [this] {
+        showSettings_ = false;
+        updateViewVisibility();
+        repaint();
+    };
+    addAndMakeVisible(btnCloseSettings_);
 
-    setupSlider(slDrumSens_, lblDrumSens_, "Drum Sens", "");
-    sliderAtts_.push_back(std::make_unique<SliderAtt>(processor_.apvts, "drumSens", slDrumSens_));
+    auto makeSetCombo = [this](juce::ComboBox& cb, const juce::String& id, const juce::StringArray& items) {
+        cb.getProperties().set("rowless", true);
+        cb.setJustificationType(juce::Justification::centredRight);
+        cb.setColour(juce::ComboBox::textColourId, kTextMain);
+        cb.setColour(juce::ComboBox::backgroundColourId, juce::Colours::transparentBlack);
+        cb.setColour(juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
+        setupFlatCombo(cb, id, items);
+    };
 
-    setupSlider(slOctave_, lblOctave_, "Octave", "");
-    sliderAtts_.push_back(std::make_unique<SliderAtt>(processor_.apvts, "octave", slOctave_));
+    juce::StringArray drumChs;
+    for (int i = 1; i <= 16; ++i) drumChs.add("Ch " + juce::String(i));
 
-    setupSlider(slMelCh_, lblMelCh_, "Melody Ch", "");
-    sliderAtts_.push_back(std::make_unique<SliderAtt>(processor_.apvts, "midiChannel", slMelCh_));
+    makeSetCombo(cbSetChannel_, "inputChannel", {"Auto (L/R)", "Mono 1 (L)", "Mono 2 (R)", "Sum L+R"});
+    makeSetCombo(cbSetBendRange_, "bendRange", {"±2 st", "±12 st", "±24 st"});
+    makeSetCombo(cbSetCc_, "ccMode", {"Off", "Vol->CC11", "Vol->CC1", "Vowel->CC74"});
+    makeSetCombo(cbSetVocalRange_, "vocalRange", {"C2 - C#6", "C3 - G4", "E2 - E4", "C4 - C6"});
+    makeSetCombo(cbSetDrumCh_, "drumChannel", drumChs);
+    makeSetCombo(cbSetMode_, "mode", {"Melody", "Beatbox", "Both"});
+    makeSetCombo(cbSetTheme_, "theme", {"Dark", "Midnight"});
 
-    setupSlider(slDrumCh_, lblDrumCh_, "Drum Ch", "");
-    sliderAtts_.push_back(std::make_unique<SliderAtt>(processor_.apvts, "drumChannel", slDrumCh_));
+    cbSetPreset_.addItemList(DublerAudioProcessor::getPresetNames(), 1);
+    cbSetPreset_.setSelectedId(1, juce::dontSendNotification);
+    cbSetPreset_.getProperties().set("rowless", true);
+    cbSetPreset_.setJustificationType(juce::Justification::centredRight);
+    cbSetPreset_.setColour(juce::ComboBox::textColourId, kTextMain);
+    cbSetPreset_.onChange = [this] {
+        int idx = cbSetPreset_.getSelectedItemIndex();
+        if (idx >= 0) {
+            processor_.applyPreset(idx);
+            cbPreset_.setSelectedItemIndex(idx, juce::dontSendNotification);
+        }
+    };
+    addAndMakeVisible(cbSetPreset_);
 
+    setupMinimalSlider(slSetGain_);
+    sliderAtts_.push_back(std::make_unique<SliderAtt>(processor_.apvts, "inputGainDb", slSetGain_));
+    setupMinimalSlider(slSetConf_);
+    sliderAtts_.push_back(std::make_unique<SliderAtt>(processor_.apvts, "confidence", slSetConf_));
+    setupMinimalSlider(slSetMinLen_);
+    sliderAtts_.push_back(std::make_unique<SliderAtt>(processor_.apvts, "debounceMs", slSetMinLen_));
+    setupMinimalSlider(slSetDrumSens_);
+    sliderAtts_.push_back(std::make_unique<SliderAtt>(processor_.apvts, "drumSens", slSetDrumSens_));
+
+    btnSetMonitor_.setColour(juce::ToggleButton::textColourId, kTextMain);
+    addAndMakeVisible(btnSetMonitor_);
+    buttonAtts_.push_back(std::make_unique<ButtonAtt>(processor_.apvts, "monitorDry", btnSetMonitor_));
+
+    btnSetLegato_.setColour(juce::ToggleButton::textColourId, kTextMain);
+    addAndMakeVisible(btnSetLegato_);
+    buttonAtts_.push_back(std::make_unique<ButtonAtt>(processor_.apvts, "legato", btnSetLegato_));
+
+    auto styleInlineAction = [this](juce::TextButton& b, const juce::Colour& fg) {
+        b.setColour(juce::TextButton::buttonColourId, kSurfaceAlt);
+        b.setColour(juce::TextButton::textColourOffId, fg);
+        addAndMakeVisible(b);
+    };
+
+    styleInlineAction(btnCalibrate_, kAmber);
+    btnCalibrate_.onClick = [this] {
+        processor_.startNoiseCalibration();
+        btnCalibrate_.setButtonText("Measuring...");
+    };
+
+    styleInlineAction(btnPresetSave_, kTextMain);
+    btnPresetSave_.onClick = [this] { handleSavePreset(); };
+    styleInlineAction(btnPresetLoad_, kTextMain);
+    btnPresetLoad_.onClick = [this] { handleLoadPreset(); };
+    styleInlineAction(btnPresetReset_, kTextMuted);
+    btnPresetReset_.onClick = [this] { processor_.resetToDefaults(); };
+
+    styleInlineAction(btnSetupGuide_, kAmber);
+    btnSetupGuide_.onClick = [this] { showSetupGuide(); };
+
+    updateViewVisibility();
     startTimerHz(30);
 }
 
-void DublerAudioProcessorEditor::setupCombo(juce::ComboBox& box, const juce::String& paramId,
-                                            const juce::StringArray& items) {
+DublerAudioProcessorEditor::~DublerAudioProcessorEditor() {
+    setLookAndFeel(nullptr);
+}
+
+void DublerAudioProcessorEditor::setupFlatCombo(juce::ComboBox& box, const juce::String& paramId,
+                                                const juce::StringArray& items) {
     box.addItemList(items, 1);
-    box.setColour(juce::ComboBox::backgroundColourId, kBgInput);
+    box.setColour(juce::ComboBox::backgroundColourId, kSurface);
     box.setColour(juce::ComboBox::textColourId, kTextMain);
     box.setColour(juce::ComboBox::outlineColourId, kBorder);
     addAndMakeVisible(box);
     comboAtts_.push_back(std::make_unique<ComboAtt>(processor_.apvts, paramId, box));
 }
 
-void DublerAudioProcessorEditor::setupSlider(juce::Slider& slider, juce::Label& label,
-                                             const juce::String& text, const juce::String& suffix) {
+void DublerAudioProcessorEditor::setupMinimalSlider(juce::Slider& slider) {
     slider.setSliderStyle(juce::Slider::LinearHorizontal);
-    slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 54, 20);
-    slider.setTextValueSuffix(suffix);
-    slider.setColour(juce::Slider::trackColourId, kCyan);
-    slider.setColour(juce::Slider::thumbColourId, kTextMain);
-    slider.setColour(juce::Slider::backgroundColourId, kBgInput);
-    slider.setColour(juce::Slider::textBoxTextColourId, kTextMain);
-    slider.setColour(juce::Slider::textBoxBackgroundColourId, kBgInput);
-    slider.setColour(juce::Slider::textBoxOutlineColourId, kBorder);
+    slider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
     addAndMakeVisible(slider);
+}
 
-    label.setText(text, juce::dontSendNotification);
-    label.setColour(juce::Label::textColourId, kTextMuted);
-    label.setFont(juce::Font(juce::FontOptions(11.5f)));
-    addAndMakeVisible(label);
+void DublerAudioProcessorEditor::updateViewVisibility() {
+    const bool m = !showSettings_;
+    const bool s = showSettings_;
+
+    // Main controls
+    cbPreset_.setVisible(m);
+    btnUndo_.setVisible(m);
+    btnBypass_.setVisible(m);
+    btnPanic_.setVisible(m);
+    btnSettings_.setVisible(m);
+    btnLive_.setVisible(m);
+    cbInputCh_.setVisible(m);
+    slInputGain_.setVisible(m);
+    slGate_.setVisible(m);
+    slSens_.setVisible(m);
+    slSmooth_.setVisible(m);
+    cbMode_.setVisible(m);
+    cbKey_.setVisible(m);
+    cbScale_.setVisible(m);
+    cbOctave_.setVisible(m);
+    cbBendMode_.setVisible(m);
+    cbVelocity_.setVisible(m);
+    cbChord_.setVisible(m);
+    cbMidiCh_.setVisible(m);
+    btnRecMidi_.setVisible(m);
+    btnDragMidi_.setVisible(m);
+
+    // Settings controls
+    btnCloseSettings_.setVisible(s);
+    cbSetChannel_.setVisible(s);
+    cbSetBendRange_.setVisible(s);
+    cbSetCc_.setVisible(s);
+    cbSetVocalRange_.setVisible(s);
+    cbSetDrumCh_.setVisible(s);
+    cbSetMode_.setVisible(s);
+    cbSetTheme_.setVisible(s);
+    cbSetPreset_.setVisible(s);
+    slSetGain_.setVisible(s);
+    slSetConf_.setVisible(s);
+    slSetMinLen_.setVisible(s);
+    slSetDrumSens_.setVisible(s);
+    btnSetMonitor_.setVisible(s);
+    btnSetLegato_.setVisible(s);
+    btnCalibrate_.setVisible(s);
+    btnPresetSave_.setVisible(s);
+    btnPresetLoad_.setVisible(s);
+    btnPresetReset_.setVisible(s);
+    btnSetupGuide_.setVisible(s);
 }
 
 void DublerAudioProcessorEditor::resized() {
-    auto b = getLocalBounds().reduced(12);
-    // Header
-    auto header = b.removeFromTop(42);
-    btnPanic_.setBounds(header.removeFromRight(66).reduced(2, 6));
-    btnTest_.setBounds(header.removeFromRight(72).reduced(2, 6));
-    btnMicHelp_.setBounds(header.removeFromRight(84).reduced(2, 6));
-    btnMonitor_.setBounds(header.removeFromRight(104).reduced(2, 8));
+    const int W = getWidth();
+    const int H = getHeight();
 
-    b.removeFromTop(10);
-    // Visual row (Note Card + Scope)
-    b.removeFromTop(148);
-    b.removeFromTop(8);
-    // Piano row
-    b.removeFromTop(58);
-    b.removeFromTop(8);
-    // Drum pads row
-    auto drumRow = b.removeFromTop(50);
-    auto padsArea = drumRow.removeFromLeft(410);
-    int pw = (padsArea.getWidth() - 16) / 3;
+    // Header (58 px)
+    auto header = juce::Rectangle<int>(0, 0, W, 58);
+    cbPreset_.setBounds(118, 13, 184, 32);
+    int rx = W - 16;
+    btnLive_.setBounds(rx - 86, 11, 86, 36);
+    rx -= 96;
+    rx -= 52; // latency readout slot
+    btnSettings_.setBounds(rx - 90, 12, 90, 34);
+    rx -= 98;
+    btnPanic_.setBounds(rx - 66, 12, 66, 34);
+    rx -= 74;
+    btnBypass_.setBounds(rx - 72, 12, 72, 34);
+    rx -= 80;
+    btnUndo_.setBounds(rx - 70, 12, 70, 34);
+
+    // Footer (68 px)
+    footerRect_ = juce::Rectangle<int>(0, H - 68, W, 68);
+    btnRecMidi_.setBounds(18, H - 52, 108, 36);
+    btnDragMidi_.setBounds(W - 116, H - 50, 98, 32);
+    pianoRollRect_ = juce::Rectangle<int>(142, H - 60, W - 270, 52);
+
+    // 3 Columns
+    const int bodyY = header.getBottom();
+    const int bodyH = footerRect_.getY() - bodyY;
+    leftColRect_ = juce::Rectangle<int>(0, bodyY, 226, bodyH);
+    rightColRect_ = juce::Rectangle<int>(W - 226, bodyY, 226, bodyH);
+    centerColRect_ = juce::Rectangle<int>(leftColRect_.getRight(), bodyY, W - 452, bodyH);
+
+    // Left INPUT controls
+    int lx = 18;
+    int lw = 190;
+    cbInputCh_.setBounds(lx, bodyY + 42, lw, 30);
+    levelBarRect_ = juce::Rectangle<int>(lx, bodyY + 104, lw, 6);
+    slInputGain_.setBounds(lx, bodyY + 146, lw, 20);
+    slGate_.setBounds(lx, bodyY + 196, lw, 20);
+    slSens_.setBounds(lx, bodyY + 246, lw, 20);
+    slSmooth_.setBounds(lx, bodyY + 296, lw, 20);
+
+    // Bottom of Left column: Beatbox mode + mini K/S/H pads
+    cbMode_.setBounds(lx, bodyY + bodyH - 86, lw, 28);
+    int pw = (lw - 12) / 3;
     for (int i = 0; i < 3; ++i) {
-        padRects_[i] = juce::Rectangle<int>(padsArea.getX() + i * (pw + 8), padsArea.getY(), pw, padsArea.getHeight());
+        miniPadRects_[static_cast<size_t>(i)] = juce::Rectangle<int>(lx + i * (pw + 6), bodyY + bodyH - 48, pw, 32);
     }
-    auto drumRight = drumRow.reduced(12, 4);
-    auto inChArea = drumRight.removeFromLeft(110);
-    lblInputCh_.setBounds(inChArea.removeFromTop(15));
-    cbInputCh_.setBounds(inChArea);
-    drumRight.removeFromLeft(10);
-    lblDrumSens_.setBounds(drumRight.removeFromTop(15));
-    slDrumSens_.setBounds(drumRight);
 
-    b.removeFromTop(10);
-    // Controls grid (3 columns)
-    auto ctrl = b;
-    ctrl.removeFromBottom(28); // footer + mic diagnostic
-    int cw = (ctrl.getWidth() - 16) / 3;
+    // Right MELODY / MIDI row cards
+    const int rStart = bodyY + 42;
+    const int rowH = 38;
+    const int rowGap = 10;
+    juce::ComboBox* rCombos[7] = {&cbKey_, &cbScale_, &cbOctave_, &cbBendMode_, &cbVelocity_, &cbChord_, &cbMidiCh_};
+    for (int i = 0; i < 7; ++i) {
+        rightRows_[static_cast<size_t>(i)] = juce::Rectangle<int>(rightColRect_.getX() + 14, rStart + i * (rowH + rowGap), 198, rowH);
+        auto inner = rightRows_[static_cast<size_t>(i)].reduced(6, 4);
+        rCombos[i]->setBounds(inner.removeFromRight(120));
+    }
 
-    auto col1 = ctrl.removeFromLeft(cw).reduced(10, 8);
-    ctrl.removeFromLeft(8);
-    auto col2 = ctrl.removeFromLeft(cw).reduced(10, 8);
-    ctrl.removeFromLeft(8);
-    auto col3 = ctrl.reduced(10, 8);
+    // Settings 2x3 card layout
+    btnCloseSettings_.setBounds(W - 108, 22, 84, 34);
+    const int padX = 28;
+    const int topY = 76;
+    const int gap = 16;
+    const int cardW = (W - padX * 2 - gap) / 2;
+    const int cardH = 154;
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 2; ++col) {
+            settingsCards_[static_cast<size_t>(row * 2 + col)] = juce::Rectangle<int>(
+                padX + col * (cardW + gap), topY + row * (cardH + gap), cardW, cardH);
+        }
+    }
 
-    // Col 1: Mode, Key/Scale, Chord
-    lblMode_.setBounds(col1.removeFromTop(15));
-    cbMode_.setBounds(col1.removeFromTop(24));
-    col1.removeFromTop(8);
-    auto keyRow = col1.removeFromTop(40);
-    auto keyL = keyRow.removeFromLeft(74);
-    lblKey_.setBounds(keyL.removeFromTop(15));
-    cbKey_.setBounds(keyL);
-    keyRow.removeFromLeft(6);
-    lblScale_.setBounds(keyRow.removeFromTop(15));
-    cbScale_.setBounds(keyRow);
-    col1.removeFromTop(8);
-    lblChord_.setBounds(col1.removeFromTop(15));
-    cbChord_.setBounds(col1.removeFromTop(24));
+    auto placeRight = [](juce::Rectangle<int> card, int rowIdx, int w) {
+        return juce::Rectangle<int>(card.getRight() - 18 - w, card.getY() + 40 + rowIdx * 28, w, 24);
+    };
 
-    // Col 2: Bend, CC, Legato, Oct
-    lblBend_.setBounds(col2.removeFromTop(15));
-    auto br = col2.removeFromTop(24);
-    cbBendMode_.setBounds(br.removeFromLeft(br.getWidth() / 2 - 3));
-    br.removeFromLeft(6);
-    cbBendRange_.setBounds(br);
-    col2.removeFromTop(8);
-    lblCc_.setBounds(col2.removeFromTop(15));
-    cbCcMode_.setBounds(col2.removeFromTop(24));
-    col2.removeFromTop(10);
-    btnLegato_.setBounds(col2.removeFromTop(22));
-    col2.removeFromTop(8);
-    auto octRow = col2.removeFromTop(24);
-    lblOctave_.setBounds(octRow.removeFromLeft(56));
-    slOctave_.setBounds(octRow);
+    // Card 0: AUDIO INPUT
+    cbSetChannel_.setBounds(placeRight(settingsCards_[0], 0, 140));
+    slSetGain_.setBounds(placeRight(settingsCards_[0], 1, 140));
+    btnSetMonitor_.setBounds(placeRight(settingsCards_[0], 2, 60));
+    btnCalibrate_.setBounds(placeRight(settingsCards_[0], 3, 98));
 
-    // Col 3: Input Gain, Gate, Confidence, Stability, Channels
-    lblInputGain_.setBounds(col3.removeFromTop(15));
-    slInputGain_.setBounds(col3.removeFromTop(21));
-    col3.removeFromTop(4);
-    lblGate_.setBounds(col3.removeFromTop(15));
-    slGate_.setBounds(col3.removeFromTop(21));
-    col3.removeFromTop(4);
-    lblConf_.setBounds(col3.removeFromTop(15));
-    slConf_.setBounds(col3.removeFromTop(21));
-    col3.removeFromTop(4);
-    lblDebounce_.setBounds(col3.removeFromTop(15));
-    slDebounce_.setBounds(col3.removeFromTop(21));
-    col3.removeFromTop(8);
-    auto chRow = col3.removeFromTop(22);
-    lblMelCh_.setBounds(chRow.removeFromLeft(56));
-    slMelCh_.setBounds(chRow.removeFromLeft(chRow.getWidth() / 2 - 4));
-    chRow.removeFromLeft(6);
-    lblDrumCh_.setBounds(chRow.removeFromLeft(52));
-    slDrumCh_.setBounds(chRow);
+    // Card 1: MIDI OUTPUT
+    cbSetDrumCh_.setBounds(placeRight(settingsCards_[1], 0, 100));
+    cbSetBendRange_.setBounds(placeRight(settingsCards_[1], 1, 110));
+    cbSetCc_.setBounds(placeRight(settingsCards_[1], 2, 130));
+    btnSetLegato_.setBounds(placeRight(settingsCards_[1], 3, 60));
+
+    // Card 2: NOTE DETECTION
+    cbSetVocalRange_.setBounds(placeRight(settingsCards_[2], 0, 120));
+    slSetConf_.setBounds(placeRight(settingsCards_[2], 1, 130));
+    slSetMinLen_.setBounds(placeRight(settingsCards_[2], 2, 130));
+    slSetDrumSens_.setBounds(placeRight(settingsCards_[2], 3, 130));
+
+    // Card 3: PRESETS
+    cbSetPreset_.setBounds(placeRight(settingsCards_[3], 0, 170));
+    auto actArea = placeRight(settingsCards_[3], 1, 198);
+    btnPresetSave_.setBounds(actArea.removeFromLeft(62));
+    actArea.removeFromLeft(6);
+    btnPresetLoad_.setBounds(actArea.removeFromLeft(62));
+    actArea.removeFromLeft(6);
+    btnPresetReset_.setBounds(actArea);
+
+    // Card 5: GENERAL
+    cbSetMode_.setBounds(placeRight(settingsCards_[5], 0, 120));
+    cbSetTheme_.setBounds(placeRight(settingsCards_[5], 1, 120));
+    btnSetupGuide_.setBounds(placeRight(settingsCards_[5], 2, 124));
 }
 
 void DublerAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
+    if (showSettings_) return;
     auto pt = e.getPosition();
+
+    // Check mini drum pads (K / S / H)
     for (int i = 0; i < 3; ++i) {
-        if (padRects_[i].contains(pt)) {
+        if (miniPadRects_[static_cast<size_t>(i)].contains(pt)) {
             processor_.triggerManualDrum(i + 1);
-            padFlash_[i] = 6;
+            padFlash_[static_cast<size_t>(i)] = 6;
+            repaint();
+            return;
+        }
+    }
+
+    // Check clicking a Note Wheel circle -> sets Key Root!
+    for (int i = 0; i < 12; ++i) {
+        if (wheelNodeCenters_[static_cast<size_t>(i)].getDistanceFrom(pt.toFloat()) <= wheelNodeRadius_) {
+            cbKey_.setSelectedItemIndex(i, juce::sendNotificationSync);
             repaint();
             return;
         }
@@ -254,260 +481,449 @@ void DublerAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
 
 void DublerAudioProcessorEditor::timerCallback() {
     telem_ = processor_.getTelemetry();
+    midnightTheme_ = (processor_.apvts.getRawParameterValue("theme")->load() > 0.5f);
+
     if (telem_.leftDb <= -88.0f && telem_.rightDb <= -88.0f) {
         if (silentTicks_ < 300) ++silentTicks_;
     } else {
         silentTicks_ = 0;
     }
-    history_.emplace_back(telem_.midiFloat, telem_.activeNote);
-    while (history_.size() > 140) history_.pop_front();
 
+    if (!processor_.isCalibrating() && btnCalibrate_.getButtonText() != "Start") {
+        btnCalibrate_.setButtonText("Start");
+    }
+
+    // Drum pad flash
     if (telem_.drumSeq != lastDrumSeq_) {
         lastDrumSeq_ = telem_.drumSeq;
         if (telem_.lastDrumKind >= 1 && telem_.lastDrumKind <= 3) {
-            padFlash_[telem_.lastDrumKind - 1] = 6;
+            padFlash_[static_cast<size_t>(telem_.lastDrumKind - 1)] = 6;
         }
     }
     for (int& f : padFlash_) if (f > 0) --f;
+
+    // Update scrolling amber piano-roll bars in footer
+    const float scrollSpeed = 0.0085f;
+    for (auto& bar : noteBars_) {
+        if (bar.active) {
+            bar.wNorm += scrollSpeed;
+            bar.xNorm -= scrollSpeed;
+        } else {
+            bar.xNorm -= scrollSpeed;
+        }
+    }
+    noteBars_.erase(std::remove_if(noteBars_.begin(), noteBars_.end(),
+                                   [](const NoteBar& b) { return b.xNorm + b.wNorm < 0.0f; }),
+                    noteBars_.end());
+
+    if (telem_.activeNote >= 0) {
+        if (telem_.activeNote != lastBarNote_) {
+            for (auto& bar : noteBars_) bar.active = false;
+            noteBars_.push_back({telem_.activeNote, 0.99f, 0.01f, true});
+            lastBarNote_ = telem_.activeNote;
+        }
+    } else {
+        for (auto& bar : noteBars_) bar.active = false;
+        lastBarNote_ = -1;
+    }
+
     repaint();
 }
 
 void DublerAudioProcessorEditor::paint(juce::Graphics& g) {
-    g.fillAll(kBgDark);
-
-    auto b = getLocalBounds().reduced(12);
-    // Header card
-    auto header = b.removeFromTop(42);
-    g.setColour(kBgCard);
-    g.fillRoundedRectangle(header.toFloat(), 6.0f);
-    g.setColour(kBorder);
-    g.drawRoundedRectangle(header.toFloat(), 6.0f, 1.0f);
-    g.setColour(kCyan);
-    g.setFont(juce::Font(juce::FontOptions(18.0f, juce::Font::bold)));
-    g.drawText("DUBLERPY VST3", header.getX() + 14, header.getY(), 170, header.getHeight(), juce::Justification::centredLeft);
-    g.setColour(kTextMuted);
-    g.setFont(juce::Font(juce::FontOptions(11.5f)));
-    g.drawText("Direct Audio -> MIDI Out (FL Studio Mixer)", header.getX() + 162, header.getY(), 290, header.getHeight(), juce::Justification::centredLeft);
-
-    b.removeFromTop(10);
-    auto visRow = b.removeFromTop(148);
-    auto noteArea = visRow.removeFromLeft(230);
-    visRow.removeFromLeft(10);
-    drawNoteCard(g, noteArea);
-    drawScopeAndLevel(g, visRow);
-
-    b.removeFromTop(8);
-    drawPiano(g, b.removeFromTop(58));
-
-    b.removeFromTop(8);
-    drawDrumPads(g, b.removeFromTop(50));
-
-    b.removeFromTop(10);
-    auto footer = b.removeFromBottom(28);
-    auto ctrl = b;
-    int cw = (ctrl.getWidth() - 16) / 3;
-    for (int i = 0; i < 3; ++i) {
-        auto card = juce::Rectangle<int>(ctrl.getX() + i * (cw + 8), ctrl.getY(), cw, ctrl.getHeight());
-        g.setColour(kBgCard);
-        g.fillRoundedRectangle(card.toFloat(), 6.0f);
-        g.setColour(kBorder);
-        g.drawRoundedRectangle(card.toFloat(), 6.0f, 1.0f);
-    }
-
-    bool noSignal = (silentTicks_ >= 35);
-    juce::String diag = "IN: " + juce::String(telem_.inputChannels) + "ch " +
-                        juce::String(telem_.sampleRate / 1000) + "kHz  |  L:" +
-                        juce::String(telem_.leftDb, 0) + " R:" + juce::String(telem_.rightDb, 0) + " dB";
-    if (noSignal) {
-        g.setColour(kAmber);
-        g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
-        g.drawText("NO MIC SIGNAL -> FL Audio=ASIO + Mixer Input=Mic (Click 'Mic Help ?')",
-                   footer.removeFromLeft(footer.getWidth() - 250), juce::Justification::centredLeft);
+    g.fillAll(midnightTheme_ ? kBgMidnight : kBgObsidian);
+    if (showSettings_) {
+        drawSettingsView(g);
     } else {
-        g.setColour(kTextMuted);
-        g.setFont(juce::Font(juce::FontOptions(11.5f)));
-        g.drawText("FL: Wrapper Settings -> MIDI Out Port = 1 -> Synth/FPC MIDI In Port = 1",
-                   footer.removeFromLeft(footer.getWidth() - 250), juce::Justification::centredLeft);
-    }
-    g.setColour(noSignal ? kAmber : kCyan);
-    g.setFont(juce::Font(juce::FontOptions(11.0f)));
-    g.drawText(diag, footer, juce::Justification::centredRight);
-}
-
-void DublerAudioProcessorEditor::drawNoteCard(juce::Graphics& g, juce::Rectangle<int> area) {
-    g.setColour(kBgCard);
-    g.fillRoundedRectangle(area.toFloat(), 6.0f);
-    g.setColour(kBorder);
-    g.drawRoundedRectangle(area.toFloat(), 6.0f, 1.0f);
-
-    bool voiced = telem_.activeNote >= 0;
-    bool noSig = silentTicks_ >= 35;
-    g.setColour(voiced ? kGreen : (telem_.gateOpen ? kAmber : (noSig ? kAmber : kTextMuted)));
-    g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
-    g.drawText(voiced ? "● VOICED" : (telem_.gateOpen ? "● LISTENING" : (noSig ? "● NO INPUT" : "● IDLE")),
-               area.getX() + 12, area.getY() + 8, 140, 16, juce::Justification::left);
-
-    g.setColour(voiced ? kGreen : kTextMuted);
-    g.setFont(juce::Font(juce::FontOptions(48.0f, juce::Font::bold)));
-    g.drawText(voiced ? dubler::midiToName(telem_.activeNote) : "--",
-               area.getX(), area.getY() + 26, area.getWidth(), 56, juce::Justification::centred);
-
-    juce::String freqTxt = juce::String(telem_.freqHz, 1) + " Hz  |  Conf " +
-                           juce::String(static_cast<int>(telem_.confidence * 100.0f)) + "%";
-    g.setColour(kTextMuted);
-    g.setFont(juce::Font(juce::FontOptions(11.5f)));
-    g.drawText(freqTxt, area.getX(), area.getY() + 86, area.getWidth(), 18, juce::Justification::centred);
-
-    juce::String bendTxt = "Bend " + juce::String(telem_.pitchBend) + "  |  CC " + juce::String(telem_.ccValue);
-    g.setColour(kCyan);
-    g.drawText(bendTxt, area.getX(), area.getY() + 104, area.getWidth(), 16, juce::Justification::centred);
-
-    // Cents bar
-    auto bar = juce::Rectangle<int>(area.getX() + 16, area.getBottom() - 22, area.getWidth() - 32, 12);
-    g.setColour(kBgInput);
-    g.fillRoundedRectangle(bar.toFloat(), 3.0f);
-    int mid = bar.getCentreX();
-    g.setColour(kBorder);
-    g.fillRect(mid - 1, bar.getY(), 2, bar.getHeight());
-    if (voiced) {
-        float cl = std::clamp(telem_.centsOffset, -50.0f, 50.0f);
-        int x = mid + static_cast<int>((cl / 50.0f) * (bar.getWidth() * 0.5f - 4.0f));
-        g.setColour(std::abs(cl) <= 12.0f ? kGreen : (std::abs(cl) <= 30.0f ? kAmber : kRed));
-        g.fillRect(std::min(mid, x), bar.getY() + 2, std::max(2, std::abs(x - mid)), bar.getHeight() - 4);
+        drawMainView(g);
     }
 }
 
-void DublerAudioProcessorEditor::drawScopeAndLevel(juce::Graphics& g, juce::Rectangle<int> area) {
-    g.setColour(kBgCard);
-    g.fillRoundedRectangle(area.toFloat(), 6.0f);
-    g.setColour(kBorder);
-    g.drawRoundedRectangle(area.toFloat(), 6.0f, 1.0f);
+void DublerAudioProcessorEditor::drawMainView(juce::Graphics& g) {
+    const int W = getWidth();
 
-    auto inner = area.reduced(10, 8);
+    // Header divider & logo
+    g.setColour(kDivider);
+    g.drawHorizontalLine(58, 0.0f, static_cast<float>(W));
+    g.setColour(kTextMain);
+    g.setFont(juce::Font(juce::FontOptions(17.5f, juce::Font::bold)));
+    g.drawText("DublerVox", 18, 0, 100, 58, juce::Justification::centredLeft);
+
+    // Latency readout before LIVE button
+    g.setColour(kTextMuted);
+    g.setFont(juce::Font(juce::FontOptions(12.5f)));
+    g.drawText(juce::String(telem_.latencyMs) + " ms", W - 156, 0, 48, 58, juce::Justification::centredRight);
+
+    // Column dividers
+    g.setColour(kDivider);
+    g.drawVerticalLine(leftColRect_.getRight(), static_cast<float>(leftColRect_.getY()), static_cast<float>(leftColRect_.getBottom()));
+    g.drawVerticalLine(rightColRect_.getX(), static_cast<float>(rightColRect_.getY()), static_cast<float>(rightColRect_.getBottom()));
+    g.drawHorizontalLine(footerRect_.getY(), 0.0f, static_cast<float>(W));
+
+    // Left INPUT Column labels & live readouts
+    const int lx = 18;
+    const int lw = 190;
+    const int by = leftColRect_.getY();
     g.setColour(kTextMuted);
     g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
-    g.drawText("LIVE PITCH & QUANTIZED MIDI TRACE", inner.removeFromTop(16), juce::Justification::left);
+    g.drawText("INPUT", lx, by + 16, lw, 16, juce::Justification::left);
 
-    auto lvlRow = inner.removeFromBottom(20);
-    inner.removeFromBottom(6);
-
-    // Scope box
-    g.setColour(juce::Colour(0xff0b0e14));
-    g.fillRect(inner);
-    g.setColour(kBorder);
-    g.drawRect(inner);
-
-    constexpr double lo = 36.0, hi = 84.0;
-    g.setFont(juce::Font(juce::FontOptions(10.0f)));
-    for (int refM : {48, 60, 72}) {
-        float y = static_cast<float>(inner.getBottom() - ((refM - lo) / (hi - lo)) * inner.getHeight());
-        g.setColour(juce::Colour(0xff1e2430));
-        g.drawHorizontalLine(static_cast<int>(y), static_cast<float>(inner.getX()), static_cast<float>(inner.getRight()));
+    auto drawStatLbl = [&](const juce::String& name, const juce::String& val, int y) {
+        g.setColour(kTextMain);
+        g.setFont(juce::Font(juce::FontOptions(12.5f)));
+        g.drawText(name, lx, y, 110, 18, juce::Justification::left);
         g.setColour(kTextMuted);
-        g.drawText(dubler::midiToName(refM), inner.getX() + 4, static_cast<int>(y) - 12, 28, 12, juce::Justification::left);
-    }
+        g.drawText(val, lx + 110, y, lw - 110, 18, juce::Justification::right);
+    };
 
-    if (history_.size() >= 2) {
-        float step = static_cast<float>(inner.getWidth()) / 140.0f;
-        juce::Path qPath, rPath;
-        bool qStarted = false, rStarted = false;
-        for (size_t i = 0; i < history_.size(); ++i) {
-            float x = inner.getX() + i * step;
-            int qm = history_[i].second;
-            double rm = history_[i].first;
-            if (qm >= 0) {
-                float yq = std::clamp(static_cast<float>(inner.getBottom() - ((qm - lo) / (hi - lo)) * inner.getHeight()),
-                                      static_cast<float>(inner.getY()), static_cast<float>(inner.getBottom()));
-                if (!qStarted) { qPath.startNewSubPath(x, yq); qStarted = true; }
-                else qPath.lineTo(x, yq);
-            } else qStarted = false;
-            if (rm >= 0.0) {
-                float yr = std::clamp(static_cast<float>(inner.getBottom() - ((rm - lo) / (hi - lo)) * inner.getHeight()),
-                                      static_cast<float>(inner.getY()), static_cast<float>(inner.getBottom()));
-                if (!rStarted) { rPath.startNewSubPath(x, yr); rStarted = true; }
-                else rPath.lineTo(x, yr);
-            } else rStarted = false;
-        }
-        g.setColour(kGreen);
-        g.strokePath(qPath, juce::PathStrokeType(2.8f));
-        g.setColour(kCyan);
-        g.strokePath(rPath, juce::PathStrokeType(1.4f));
-    }
+    float gainVal = processor_.apvts.getRawParameterValue("inputGainDb")->load();
+    float gateVal = processor_.apvts.getRawParameterValue("gateDb")->load();
+    int sensPct = static_cast<int>(std::lround(processor_.apvts.getRawParameterValue("confidence")->load() * 100.0f));
+    int smoothMs = static_cast<int>(std::lround(processor_.apvts.getRawParameterValue("debounceMs")->load()));
 
-    // Level meter with gate line
+    drawStatLbl("Level", juce::String(telem_.rmsDb, 0) + " dB", by + 84);
+    drawLevelBar(g, levelBarRect_);
+
+    drawStatLbl("Input Gain", (gainVal >= 0 ? "+" : "") + juce::String(gainVal, 1) + " dB", by + 126);
+    drawStatLbl("Noise Gate", juce::String(gateVal, 0) + " dB", by + 176);
+    drawStatLbl("Sensitivity", juce::String(sensPct) + "%", by + 226);
+    drawStatLbl("Smoothing", juce::String(smoothMs) + " ms", by + 276);
+
     g.setColour(kTextMuted);
     g.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
-    g.drawText("LEVEL", lvlRow.removeFromLeft(44), juce::Justification::centredLeft);
-    auto dbTxt = lvlRow.removeFromRight(58);
-    g.drawText(juce::String(telem_.rmsDb, 1) + " dB", dbTxt, juce::Justification::centredRight);
+    g.drawText("BEATBOX / MODE", lx, by + leftColRect_.getHeight() - 106, lw, 16, juce::Justification::left);
+    drawMiniDrumPads(g);
 
-    g.setColour(juce::Colour(0xff0b0e14));
-    g.fillRect(lvlRow);
-    float norm = std::clamp((telem_.rmsDb + 70.0f) / 70.0f, 0.0f, 1.0f);
-    g.setColour(telem_.rmsDb > -3.0f ? kRed : (telem_.gateOpen ? kGreen : kTextMuted));
-    g.fillRect(lvlRow.getX(), lvlRow.getY(), static_cast<int>(norm * lvlRow.getWidth()), lvlRow.getHeight());
-    float gateDb = processor_.apvts.getRawParameterValue("gateDb")->load();
-    float gNorm = std::clamp((gateDb + 70.0f) / 70.0f, 0.0f, 1.0f);
-    int gx = lvlRow.getX() + static_cast<int>(gNorm * lvlRow.getWidth());
-    g.setColour(kAmber);
-    g.fillRect(gx - 1, lvlRow.getY(), 2, lvlRow.getHeight());
+    // Center NOTE WHEEL PRO
+    drawNoteWheel(g, centerColRect_);
+
+    // Right MELODY / MIDI Column
+    g.setColour(kTextMuted);
+    g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
+    g.drawText("MELODY / MIDI", rightColRect_.getX() + 14, rightColRect_.getY() + 16, 180, 16, juce::Justification::left);
+
+    static const char* kRowLabels[7] = {"Key", "Scale", "Octave", "Pitch Bend", "Velocity", "Chords", "MIDI Out"};
+    for (int i = 0; i < 7; ++i) {
+        drawRowBox(g, rightRows_[static_cast<size_t>(i)], kRowLabels[i]);
+    }
+
+    // Bottom Piano-Roll Strip
+    drawPianoRollStrip(g, pianoRollRect_);
 }
 
-void DublerAudioProcessorEditor::drawPiano(juce::Graphics& g, juce::Rectangle<int> area) {
-    g.setColour(kBgCard);
-    g.fillRoundedRectangle(area.toFloat(), 6.0f);
-    auto inner = area.reduced(8, 6);
+void DublerAudioProcessorEditor::drawRowBox(juce::Graphics& g, juce::Rectangle<int> row, const juce::String& label) {
+    g.setColour(kSurface);
+    g.fillRoundedRectangle(row.toFloat(), 7.0f);
+    g.setColour(kBorder);
+    g.drawRoundedRectangle(row.toFloat(), 7.0f, 1.0f);
+    g.setColour(kTextMuted);
+    g.setFont(juce::Font(juce::FontOptions(12.0f)));
+    g.drawText(label, row.getX() + 12, row.getY(), 76, row.getHeight(), juce::Justification::centredLeft);
+}
+
+void DublerAudioProcessorEditor::drawLevelBar(juce::Graphics& g, juce::Rectangle<int> area) {
+    g.setColour(kBorder);
+    g.fillRoundedRectangle(area.toFloat(), 2.5f);
+    float norm = std::clamp((telem_.rmsDb + 70.0f) / 70.0f, 0.0f, 1.0f);
+    g.setColour(telem_.clipping ? kRed : kAmber);
+    g.fillRoundedRectangle(static_cast<float>(area.getX()), static_cast<float>(area.getY()),
+                           norm * static_cast<float>(area.getWidth()), static_cast<float>(area.getHeight()), 2.5f);
+}
+
+void DublerAudioProcessorEditor::drawMiniDrumPads(juce::Graphics& g) {
+    static const char* kLabels[3] = {"K #36", "S #38", "H #42"};
+    const juce::Colour kCols[3] = {kRed, kAmber, kGreen};
+    for (int i = 0; i < 3; ++i) {
+        auto r = miniPadRects_[static_cast<size_t>(i)];
+        bool lit = padFlash_[static_cast<size_t>(i)] > 0;
+        g.setColour(lit ? kCols[i] : kSurface);
+        g.fillRoundedRectangle(r.toFloat(), 6.0f);
+        g.setColour(lit ? kCols[i] : kBorder);
+        g.drawRoundedRectangle(r.toFloat(), 6.0f, 1.0f);
+        g.setColour(lit ? kBgObsidian : kTextMuted);
+        g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
+        g.drawText(kLabels[i], r, juce::Justification::centred);
+    }
+}
+
+void DublerAudioProcessorEditor::drawNoteWheel(juce::Graphics& g, juce::Rectangle<int> area) {
+    const float cx = static_cast<float>(area.getCentreX());
+    const float cy = static_cast<float>(area.getCentreY());
+    const float maxR = std::min(static_cast<float>(area.getWidth()), static_cast<float>(area.getHeight())) * 0.43f;
+    const float nodeRingR = maxR * 0.80f;
+    const float innerR = maxR * 0.56f;
+    wheelNodeRadius_ = std::max(18.0f, maxR * 0.145f);
+
+    // Subtle concentric rings
+    g.setColour(kSurface);
+    g.fillEllipse(cx - maxR, cy - maxR, maxR * 2.0f, maxR * 2.0f);
+    g.setColour(kBorder);
+    g.drawEllipse(cx - maxR, cy - maxR, maxR * 2.0f, maxR * 2.0f, 1.2f);
+    g.drawEllipse(cx - innerR, cy - innerR, innerR * 2.0f, innerR * 2.0f, 1.0f);
 
     auto p = processor_.readCurrentParams();
     auto allowed = dubler::allowedPitchClasses(p.keyRoot, p.scaleIndex);
-    auto isActive = [this](int n) {
-        if (n >= 0 && n < 64) return (telem_.chordMaskLow & (1ULL << n)) != 0;
-        if (n >= 64 && n < 128) return (telem_.chordMaskHigh & (1ULL << (n - 64))) != 0;
+    int activePc = (telem_.activeNote >= 0) ? (telem_.activeNote % 12) : -1;
+
+    auto isChordPc = [this](int pc) {
+        for (int n = 0; n < 128; ++n) {
+            if (n % 12 != pc) continue;
+            bool on = (n < 64) ? ((telem_.chordMaskLow & (1ULL << n)) != 0)
+                               : ((telem_.chordMaskHigh & (1ULL << (n - 64))) != 0);
+            if (on) return true;
+        }
         return false;
     };
 
-    std::vector<int> whites;
-    for (int n = 36; n <= 84; ++n) if (!isBlackPc(n % 12)) whites.push_back(n);
-    float kw = static_cast<float>(inner.getWidth()) / static_cast<float>(whites.size());
-    std::array<float, 128> whiteX{};
+    for (int i = 0; i < 12; ++i) {
+        const double angle = (static_cast<double>(i) / 12.0) * 2.0 * dubler::kPi - dubler::kPi * 0.5;
+        const float nx = cx + static_cast<float>(std::cos(angle)) * nodeRingR;
+        const float ny = cy + static_cast<float>(std::sin(angle)) * nodeRingR;
+        wheelNodeCenters_[static_cast<size_t>(i)] = {nx, ny};
 
-    for (size_t i = 0; i < whites.size(); ++i) {
-        int n = whites[i];
-        float x = inner.getX() + i * kw;
-        whiteX[n] = x;
-        g.setColour(isActive(n) ? kGreen : (allowed[n % 12] ? juce::Colour(0xffe2e8f0) : juce::Colour(0xff64748b)));
-        g.fillRect(x, static_cast<float>(inner.getY()), kw - 1.0f, static_cast<float>(inner.getHeight()));
-    }
-    float bw = kw * 0.62f;
-    float bh = inner.getHeight() * 0.58f;
-    for (int n = 36; n <= 84; ++n) {
-        if (isBlackPc(n % 12)) {
-            float x = whiteX[n - 1] + kw - bw * 0.5f;
-            g.setColour(isActive(n) ? kCyan : (allowed[n % 12] ? juce::Colour(0xff1e293b) : juce::Colour(0xff0f172a)));
-            g.fillRect(x, static_cast<float>(inner.getY()), bw, bh);
+        bool isActive = (i == activePc);
+        bool inChord = isChordPc(i);
+        bool inScale = allowed[static_cast<size_t>(i)];
+
+        if (isActive) {
+            g.setColour(kAmber.withAlpha(0.22f));
+            g.fillEllipse(nx - wheelNodeRadius_ - 5.0f, ny - wheelNodeRadius_ - 5.0f,
+                          (wheelNodeRadius_ + 5.0f) * 2.0f, (wheelNodeRadius_ + 5.0f) * 2.0f);
+            g.setColour(kAmber);
+            g.fillEllipse(nx - wheelNodeRadius_, ny - wheelNodeRadius_, wheelNodeRadius_ * 2.0f, wheelNodeRadius_ * 2.0f);
+            g.setColour(kBgObsidian);
+        } else if (inChord) {
+            g.setColour(kSurfaceAlt);
+            g.fillEllipse(nx - wheelNodeRadius_, ny - wheelNodeRadius_, wheelNodeRadius_ * 2.0f, wheelNodeRadius_ * 2.0f);
+            g.setColour(kAmber);
+            g.drawEllipse(nx - wheelNodeRadius_, ny - wheelNodeRadius_, wheelNodeRadius_ * 2.0f, wheelNodeRadius_ * 2.0f, 1.8f);
+            g.setColour(kAmber);
+        } else if (inScale) {
+            g.setColour(kSurfaceAlt);
+            g.fillEllipse(nx - wheelNodeRadius_, ny - wheelNodeRadius_, wheelNodeRadius_ * 2.0f, wheelNodeRadius_ * 2.0f);
+            g.setColour(kBorder.brighter(0.2f));
+            g.drawEllipse(nx - wheelNodeRadius_, ny - wheelNodeRadius_, wheelNodeRadius_ * 2.0f, wheelNodeRadius_ * 2.0f, 1.0f);
+            g.setColour(kTextMain);
+        } else {
+            g.setColour(juce::Colour(0xff14161b));
+            g.fillEllipse(nx - wheelNodeRadius_, ny - wheelNodeRadius_, wheelNodeRadius_ * 2.0f, wheelNodeRadius_ * 2.0f);
+            g.setColour(kDivider);
+            g.drawEllipse(nx - wheelNodeRadius_, ny - wheelNodeRadius_, wheelNodeRadius_ * 2.0f, wheelNodeRadius_ * 2.0f, 1.0f);
+            g.setColour(kTextDim);
         }
+
+        g.setFont(juce::Font(juce::FontOptions(13.5f, isActive ? juce::Font::bold : juce::Font::plain)));
+        g.drawText(dubler::kNoteNames[static_cast<size_t>(i)],
+                   static_cast<int>(nx - wheelNodeRadius_), static_cast<int>(ny - wheelNodeRadius_),
+                   static_cast<int>(wheelNodeRadius_ * 2.0f), static_cast<int>(wheelNodeRadius_ * 2.0f),
+                   juce::Justification::centred);
+    }
+
+    // Center Note Readout
+    bool voiced = telem_.activeNote >= 0;
+    bool noSig = silentTicks_ >= 35;
+
+    g.setColour(voiced ? kTextMain : kTextMuted);
+    g.setFont(juce::Font(juce::FontOptions(56.0f, juce::Font::bold)));
+    g.drawText(voiced ? dubler::midiToName(telem_.activeNote) : "--",
+               static_cast<int>(cx - innerR), static_cast<int>(cy - 54),
+               static_cast<int>(innerR * 2.0f), 62, juce::Justification::centred);
+
+    g.setColour(kTextMuted);
+    g.setFont(juce::Font(juce::FontOptions(14.5f)));
+    juce::String freqText = voiced ? (juce::String(telem_.freqHz, 1) + " Hz")
+                                   : (noSig ? "No mic signal" : "Listening...");
+    g.drawText(freqText, static_cast<int>(cx - innerR), static_cast<int>(cy + 8),
+               static_cast<int>(innerR * 2.0f), 20, juce::Justification::centred);
+
+    // Sleek Cents Bar + Glowing Amber Dot
+    const float barW = std::min(118.0f, innerR * 1.25f);
+    const float barY = cy + 38.0f;
+    g.setColour(kBorder);
+    g.fillRoundedRectangle(cx - barW * 0.5f, barY, barW, 4.0f, 2.0f);
+
+    float cl = voiced ? std::clamp(telem_.centsOffset, -50.0f, 50.0f) : 0.0f;
+    float dotX = cx + (cl / 50.0f) * (barW * 0.48f);
+    g.setColour(voiced ? kAmber : kTextDim);
+    g.fillEllipse(dotX - 5.5f, barY - 3.5f, 11.0f, 11.0f);
+
+    juce::String centsText = noSig ? ("L:" + juce::String(telem_.leftDb, 0) + " R:" + juce::String(telem_.rightDb, 0) + " dB")
+                                   : (voiced ? ((telem_.centsOffset >= 0 ? "+" : "") + juce::String(telem_.centsOffset, 0) + " cents")
+                                             : "0 cents");
+    g.setColour(noSig ? kAmber : kTextMuted);
+    g.setFont(juce::Font(juce::FontOptions(12.0f)));
+    g.drawText(centsText, static_cast<int>(cx - innerR), static_cast<int>(barY + 14),
+               static_cast<int>(innerR * 2.0f), 18, juce::Justification::centred);
+}
+
+void DublerAudioProcessorEditor::drawPianoRollStrip(juce::Graphics& g, juce::Rectangle<int> area) {
+    const float loM = 40.0f, hiM = 78.0f;
+    for (const auto& bar : noteBars_) {
+        float x = static_cast<float>(area.getX()) + bar.xNorm * static_cast<float>(area.getWidth());
+        float w = std::max(6.0f, bar.wNorm * static_cast<float>(area.getWidth()));
+        float normY = std::clamp((static_cast<float>(bar.midiNote) - loM) / (hiM - loM), 0.0f, 1.0f);
+        float y = static_cast<float>(area.getBottom()) - 6.0f - normY * (static_cast<float>(area.getHeight()) - 14.0f);
+        g.setColour(kAmber);
+        g.fillRoundedRectangle(x, y, w, 6.5f, 2.0f);
+    }
+
+    if (processor_.isRecording()) {
+        g.setColour(kRed);
+        g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
+        g.drawText("REC " + juce::String(processor_.getRecordedDurationSec(), 1) + "s · " +
+                       juce::String(processor_.getRecordedNoteCount()) + " notes",
+                   area.getX() + 4, area.getY() + 2, 180, 14, juce::Justification::left);
+    } else if (processor_.getRecordedNoteCount() > 0) {
+        g.setColour(kTextMuted);
+        g.setFont(juce::Font(juce::FontOptions(11.0f)));
+        g.drawText("Take ready: " + juce::String(processor_.getRecordedNoteCount()) + " notes",
+                   area.getX() + 4, area.getY() + 2, 180, 14, juce::Justification::left);
     }
 }
 
-void DublerAudioProcessorEditor::drawDrumPads(juce::Graphics& g, juce::Rectangle<int>) {
-    static const char* kTitles[3] = {"KICK  (#36)", "SNARE  (#38)", "HI-HAT  (#42)"};
-    static const char* kHints[3]  = {"B / P / D", "PF / K / CH", "TS / T / S"};
-    const juce::Colour kColors[3] = {kRed, kAmber, kCyan};
+void DublerAudioProcessorEditor::drawSettingsView(juce::Graphics& g) {
+    g.setColour(kTextMain);
+    g.setFont(juce::Font(juce::FontOptions(22.0f, juce::Font::bold)));
+    g.drawText("Settings", 28, 18, 300, 40, juce::Justification::centredLeft);
 
-    for (int i = 0; i < 3; ++i) {
-        auto r = padRects_[i];
-        bool lit = padFlash_[i] > 0;
-        g.setColour(lit ? kColors[i] : kBgCard);
-        g.fillRoundedRectangle(r.toFloat(), 6.0f);
-        g.setColour(lit ? kColors[i] : kBorder);
-        g.drawRoundedRectangle(r.toFloat(), 6.0f, 1.0f);
+    drawSettingsCard(g, settingsCards_[0], "AUDIO INPUT");
+    drawSettingsCard(g, settingsCards_[1], "MIDI OUTPUT");
+    drawSettingsCard(g, settingsCards_[2], "NOTE DETECTION");
+    drawSettingsCard(g, settingsCards_[3], "PRESETS");
+    drawSettingsCard(g, settingsCards_[4], "STATUS MESSAGES");
+    drawSettingsCard(g, settingsCards_[5], "GENERAL");
 
-        g.setColour(lit ? juce::Colour(0xff0b0e14) : kTextMain);
-        g.setFont(juce::Font(juce::FontOptions(12.5f, juce::Font::bold)));
-        g.drawText(kTitles[i], r.getX(), r.getY() + 8, r.getWidth(), 18, juce::Justification::centred);
+    auto drawSetRow = [&](int cardIdx, int rowIdx, const juce::String& label, const juce::String& rightVal = {}) {
+        const auto& c = settingsCards_[static_cast<size_t>(cardIdx)];
+        int ry = c.getY() + 40 + rowIdx * 28;
+        g.setColour(kTextMuted);
+        g.setFont(juce::Font(juce::FontOptions(12.5f)));
+        g.drawText(label, c.getX() + 18, ry, 180, 24, juce::Justification::centredLeft);
+        if (rightVal.isNotEmpty()) {
+            g.setColour(kTextMain);
+            g.drawText(rightVal, c.getRight() - 210, ry, 192, 24, juce::Justification::centredRight);
+        }
+    };
 
-        g.setColour(lit ? juce::Colour(0xff0b0e14) : kTextMuted);
-        g.setFont(juce::Font(juce::FontOptions(10.5f)));
-        g.drawText(kHints[i], r.getX(), r.getY() + 26, r.getWidth(), 16, juce::Justification::centred);
+    float gDb = processor_.apvts.getRawParameterValue("inputGainDb")->load();
+    drawSetRow(0, 0, "Channel");
+    drawSetRow(0, 1, "Input gain (" + juce::String(gDb, 1) + " dB)");
+    drawSetRow(0, 2, "Dry monitor");
+    drawSetRow(0, 3, "Calibrate noise");
+
+    drawSetRow(1, 0, "Drum channel (FPC)");
+    drawSetRow(1, 1, "Pitch bend range");
+    drawSetRow(1, 2, "Expression CC");
+    drawSetRow(1, 3, "Legato overlap");
+
+    int cPct = static_cast<int>(std::lround(processor_.apvts.getRawParameterValue("confidence")->load() * 100.0f));
+    int ms = static_cast<int>(std::lround(processor_.apvts.getRawParameterValue("debounceMs")->load()));
+    int dPct = static_cast<int>(std::lround(processor_.apvts.getRawParameterValue("drumSens")->load() * 100.0f));
+    drawSetRow(2, 0, "Vocal range");
+    drawSetRow(2, 1, "Min confidence (" + juce::String(cPct) + "%)");
+    drawSetRow(2, 2, "Min note length (" + juce::String(ms) + " ms)");
+    drawSetRow(2, 3, "Drum sensitivity (" + juce::String(dPct) + "%)");
+
+    drawSetRow(3, 0, "Current");
+    drawSetRow(3, 1, "Actions");
+    drawSetRow(3, 2, "Sample rate", juce::String(telem_.sampleRate / 1000.0, 1) + " kHz · " + juce::String(telem_.inputChannels) + " in");
+
+    // Status Messages card (live dots!)
+    const auto& sc = settingsCards_[4];
+    bool noSig = (silentTicks_ >= 35);
+    bool clip = telem_.clipping;
+    auto drawStatusLine = [&](int rowIdx, bool active, const juce::Colour& col, const juce::String& title, const juce::String& hint) {
+        int ry = sc.getY() + 44 + rowIdx * 28;
+        g.setColour(active ? col : kTextDim);
+        g.fillEllipse(static_cast<float>(sc.getX() + 18), static_cast<float>(ry + 6), 8.0f, 8.0f);
+        g.setColour(active ? kTextMain : kTextMuted);
+        g.setFont(juce::Font(juce::FontOptions(12.5f)));
+        g.drawText(title, sc.getX() + 34, ry, 160, 20, juce::Justification::centredLeft);
+        g.setColour(active ? col : kTextMuted);
+        g.drawText(hint, sc.getRight() - 210, ry, 192, 20, juce::Justification::centredRight);
+    };
+
+    drawStatusLine(0, noSig, kAmber, "No signal", noSig ? "Check FL Mixer / Mic" : "OK");
+    drawStatusLine(1, clip, kRed, "Clipping", clip ? "Lower input gain" : "OK");
+    drawStatusLine(2, true, kGreen, "FL MIDI route", "Wrapper Out Port = 1");
+    drawStatusLine(3, false, kTextMuted, "Input L / R",
+                   juce::String(telem_.leftDb, 0) + " / " + juce::String(telem_.rightDb, 0) + " dB");
+
+    drawSetRow(5, 0, "Mode");
+    drawSetRow(5, 1, "Theme");
+    drawSetRow(5, 2, "Help");
+}
+
+void DublerAudioProcessorEditor::drawSettingsCard(juce::Graphics& g, juce::Rectangle<int> card, const juce::String& title) {
+    g.setColour(kSurface);
+    g.fillRoundedRectangle(card.toFloat(), 10.0f);
+    g.setColour(kBorder);
+    g.drawRoundedRectangle(card.toFloat(), 10.0f, 1.0f);
+    g.setColour(kAmber);
+    g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
+    g.drawText(title, card.getX() + 18, card.getY() + 14, 220, 18, juce::Justification::centredLeft);
+}
+
+void DublerAudioProcessorEditor::showSetupGuide() {
+    juce::AlertWindow::showMessageBoxAsync(
+        juce::AlertWindow::InfoIcon,
+        "DublerVox — FL Studio Setup Guide",
+        "1. FL Studio -> Options -> Audio settings:\n"
+        "   Device = FL Studio ASIO (or ASIO4ALL) -> Input = Microphone\n\n"
+        "2. Load DublerVox on a MIXER Track (NOT Channel Rack!):\n"
+        "   Top-right of that Mixer Track -> Input dropdown -> In 1 (or Mic)\n\n"
+        "3. Windows Settings -> Privacy & security -> Microphone:\n"
+        "   Enable 'Let desktop apps access your microphone'.\n\n"
+        "4. MIDI Routing (NO loopMIDI needed):\n"
+        "   DublerVox Gear Icon -> Settings -> MIDI Output Port = 1\n"
+        "   Synth / FPC Gear Icon -> Settings -> MIDI Input Port = 1\n\n"
+        "5. Click 'REC MIDI', sing/beatbox, then click 'Drag MIDI' to export .mid!");
+}
+
+void DublerAudioProcessorEditor::handleSavePreset() {
+    fileChooser_ = std::make_unique<juce::FileChooser>(
+        "Save DublerVox Preset", juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.dvox");
+    fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+        [this](const juce::FileChooser& fc) {
+            auto f = fc.getResult();
+            if (f != juce::File{}) processor_.savePresetToFile(f.withFileExtension(".dvox"));
+        });
+}
+
+void DublerAudioProcessorEditor::handleLoadPreset() {
+    fileChooser_ = std::make_unique<juce::FileChooser>(
+        "Load DublerVox Preset", juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.dvox");
+    fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [this](const juce::FileChooser& fc) {
+            auto f = fc.getResult();
+            if (f.existsAsFile()) processor_.loadPresetFromFile(f);
+        });
+}
+
+void DublerAudioProcessorEditor::handleSaveOrDragMidi() {
+    if (processor_.isRecording()) {
+        processor_.setRecording(false);
+        btnRecMidi_.setButtonText("REC MIDI");
+        btnRecMidi_.setColour(juce::TextButton::buttonColourId, kRedBg);
+        btnRecMidi_.setColour(juce::TextButton::textColourOffId, kRed);
     }
+    if (processor_.getRecordedNoteCount() <= 0) {
+        juce::AlertWindow::showMessageBoxAsync(
+            juce::AlertWindow::InfoIcon, "No MIDI Recorded",
+            "Click 'REC MIDI', sing or beatbox a take, then click 'Drag MIDI' to save/drag .mid into FL Studio!");
+        return;
+    }
+
+    auto tempFile = processor_.exportRecordedMidiToTemp();
+    fileChooser_ = std::make_unique<juce::FileChooser>(
+        "Save DublerVox MIDI Take for FL Studio",
+        juce::File::getSpecialLocation(juce::File::userDesktopDirectory).getChildFile("dublervox_take.mid"),
+        "*.mid");
+    fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+        [this, tempFile](const juce::FileChooser& fc) {
+            auto dest = fc.getResult();
+            if (dest != juce::File{}) {
+                processor_.exportRecordedMidiToFile(dest.withFileExtension(".mid"));
+            }
+        });
 }

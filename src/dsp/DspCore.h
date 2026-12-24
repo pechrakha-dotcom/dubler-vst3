@@ -220,6 +220,12 @@ public:
         updateBounds();
     }
 
+    void setFreqRange(double minFreqHz, double maxFreqHz) {
+        minFreq_ = std::max(40.0, minFreqHz);
+        maxFreq_ = std::max(minFreq_ + 50.0, maxFreqHz);
+        updateBounds();
+    }
+
     PitchFrame detect(const float* frame, int count) const {
         PitchFrame out;
         int n = std::min(count, frameSize_);
@@ -350,6 +356,8 @@ struct EngineParams {
     int bendMode = 1;         // 0=Off, 1=Vibrato, 2=Free
     int bendRange = 2;        // 2, 12, 24
     float bendDeadzone = 8.0f;
+    int velocityMode = 0;     // 0=Dynamic, 1=Soft, 2=Hard, 3=Fixed
+    int fixedVelocity = 100;
     int ccMode = 0;           // 0=Off, 1=Vol->CC11, 2=Vol->CC1, 3=Vowel->CC74
     bool legatoOverlap = false;
     float drumSens = 0.65f;
@@ -457,7 +465,7 @@ public:
             else { pendingNote_ = quantized; pendingMs_ = hopMs; }
 
             if (pendingMs_ >= p.debounceMs) {
-                int vel = computeVelocity(frame.rmsDb, p.gateDb);
+                int vel = computeVelocity(frame.rmsDb, p);
                 if (activeNote_ < 0) {
                     triggerChord(quantized, vel, p, outEvents, true);
                 } else if (p.legatoOverlap) {
@@ -512,9 +520,14 @@ private:
         return tmp[tmp.size() / 2];
     }
 
-    static int computeVelocity(float rmsDb, float gateDb) {
-        float span = std::max(1.0f, -8.0f - gateDb);
-        float norm = std::clamp((rmsDb - gateDb) / span, 0.0f, 1.0f);
+    static int computeVelocity(float rmsDb, const EngineParams& p) {
+        if (p.velocityMode == 3) {
+            return std::clamp(p.fixedVelocity, 1, 127);
+        }
+        float span = std::max(1.0f, -8.0f - p.gateDb);
+        float norm = std::clamp((rmsDb - p.gateDb) / span, 0.0f, 1.0f);
+        if (p.velocityMode == 1) norm = std::pow(norm, 1.4f);      // Soft
+        else if (p.velocityMode == 2) norm = std::pow(norm, 0.65f); // Hard
         return std::clamp(static_cast<int>(std::lround(34.0f + norm * 93.0f)), 24, 127);
     }
 

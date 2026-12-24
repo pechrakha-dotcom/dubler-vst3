@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <vector>
 
 #include "dsp/DspCore.h"
@@ -30,30 +31,55 @@ public:
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
 
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram(int) override {}
-    const juce::String getProgramName(int) override { return {}; }
+    int getNumPrograms() override { return 5; }
+    int getCurrentProgram() override { return currentPresetIndex_; }
+    void setCurrentProgram(int index) override { applyPreset(index); }
+    const juce::String getProgramName(int index) override;
     void changeProgramName(int, const juce::String&) override {}
 
     void getStateInformation(juce::MemoryBlock& destData) override;
     void setStateInformation(const void* data, int sizeInBytes) override;
 
+    juce::UndoManager undoManager;
     juce::AudioProcessorValueTreeState apvts;
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+
+    // Presets
+    void applyPreset(int index);
+    void resetToDefaults();
+    bool savePresetToFile(const juce::File& file);
+    bool loadPresetFromFile(const juce::File& file);
+    static juce::StringArray getPresetNames();
 
     // Thread-safe GUI actions
     void requestPanic() { panicRequested_.store(true, std::memory_order_relaxed); }
     void requestTestC4() { testNoteRequested_.store(true, std::memory_order_relaxed); }
-    void triggerManualDrum(int kind) { manualDrumRequest_.store(kind, std::memory_order_relaxed); } // 1=K, 2=S, 3=H
+    void triggerManualDrum(int kind) { manualDrumRequest_.store(kind, std::memory_order_relaxed); }
+
+    void setLiveEnabled(bool live) { liveEnabled_.store(live, std::memory_order_relaxed); if (!live) requestPanic(); }
+    bool isLiveEnabled() const { return liveEnabled_.load(std::memory_order_relaxed); }
+    void setBypassed(bool b) { bypassed_.store(b, std::memory_order_relaxed); if (b) requestPanic(); }
+    bool isBypassed() const { return bypassed_.load(std::memory_order_relaxed); }
+
+    // Noise floor auto-calibration
+    void startNoiseCalibration();
+    bool isCalibrating() const { return calibrating_.load(std::memory_order_relaxed); }
+
+    // Live MIDI Recorder -> .mid export for FL Studio Drag & Drop
+    void setRecording(bool rec);
+    bool isRecording() const { return recording_.load(std::memory_order_relaxed); }
+    int getRecordedNoteCount() const { return recordedNotes_.load(std::memory_order_relaxed); }
+    double getRecordedDurationSec() const;
+    juce::File exportRecordedMidiToTemp();
+    bool exportRecordedMidiToFile(const juce::File& target);
 
     // Lock-free telemetry for UI timer
     struct UiTelemetry {
         double freqHz = 0.0;
         double midiFloat = -1.0;
         int activeNote = -1;
-        uint64_t chordMaskLow = 0;  // notes 0..63
-        uint64_t chordMaskHigh = 0; // notes 64..127
+        uint64_t chordMaskLow = 0;
+        uint64_t chordMaskHigh = 0;
         float centsOffset = 0.0f;
         float confidence = 0.0f;
         float rmsDb = -96.0f;
@@ -61,9 +87,11 @@ public:
         float rightDb = -96.0f;
         int inputChannels = 0;
         int sampleRate = 44100;
+        int latencyMs = 12;
         int pitchBend = 0;
         int ccValue = 0;
         bool gateOpen = false;
+        bool clipping = false;
         int lastDrumKind = 0;
         uint32_t drumSeq = 0;
     };
@@ -74,7 +102,16 @@ public:
     static constexpr int kWindowSize = 2048;
 
 private:
+    struct RecordedEvent {
+        int64_t sampleOffset = 0;
+        dubler::MidiEvent ev;
+    };
+
     void pushMidiEvent(const dubler::MidiEvent& ev, juce::MidiBuffer& midiOut, int samplePos);
+    void applyVocalRangeParam(int rangeIndex);
+    void setParamNormalized(const juce::String& id, float plainValue);
+    void recordMidiEvent(const dubler::MidiEvent& ev);
+    void writeMidiFile(juce::MidiFile& outFile) const;
 
     dubler::BiquadHighPass hpf_;
     dubler::YinPitchDetector yin_;
@@ -85,15 +122,33 @@ private:
     std::vector<float> monoBlock_;
     std::vector<dubler::MidiEvent> scratchEvents_;
     double currentSampleRate_ = 44100.0;
+    int lastBlockSize_ = 512;
+    int currentPresetIndex_ = 0;
+    int lastVocalRange_ = 0;
 
-    // One-shot pulse states for UI Test C4 / Manual Drum clicks
+    // One-shot pulse states
     int testNoteSamplesLeft_ = 0;
     int testNoteChannel_ = 0;
     int manualDrumSamplesLeft_ = 0;
     int manualDrumNote_ = 36;
     int manualDrumCh_ = 9;
 
-    // Atomic requests
+    // Noise calibration state
+    std::atomic<bool> calibrating_{false};
+    int calibSamplesLeft_ = 0;
+    float calibPeakDb_ = -96.0f;
+
+    // Recorder state
+    std::atomic<bool> recording_{false};
+    std::atomic<int> recordedNotes_{0};
+    int64_t recSampleCounter_ = 0;
+    double hostBpm_ = 120.0;
+    mutable std::mutex recMutex_;
+    std::vector<RecordedEvent> recEvents_;
+
+    // Atomic requests & modes
+    std::atomic<bool> liveEnabled_{true};
+    std::atomic<bool> bypassed_{false};
     std::atomic<bool> panicRequested_{false};
     std::atomic<bool> testNoteRequested_{false};
     std::atomic<int> manualDrumRequest_{0};
@@ -111,9 +166,11 @@ private:
     std::atomic<float> tRightDb_{-96.0f};
     std::atomic<int> tInChannels_{0};
     std::atomic<int> tSampleRate_{44100};
+    std::atomic<int> tLatencyMs_{12};
     std::atomic<int> tBend_{0};
     std::atomic<int> tCc_{0};
     std::atomic<bool> tGateOpen_{false};
+    std::atomic<bool> tClipping_{false};
     std::atomic<int> tLastDrumKind_{0};
     std::atomic<uint32_t> tDrumSeq_{0};
 

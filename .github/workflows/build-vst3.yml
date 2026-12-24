@@ -1,4 +1,4 @@
-name: Build DublerPy VST3
+name: Build DublerVox VST3
 
 on:
   push:
@@ -14,11 +14,11 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            artifact_name: DublerPy-VST3-Windows
+            artifact_name: DublerVox-VST3-Windows
           - os: macos-latest
-            artifact_name: DublerPy-VST3-macOS
+            artifact_name: DublerVox-VST3-macOS
           - os: ubuntu-latest
-            artifact_name: DublerPy-VST3-Linux
+            artifact_name: DublerVox-VST3-Linux
 
     steps:
       - uses: actions/checkout@v4
@@ -33,7 +33,7 @@ jobs:
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release
 
       - name: Build VST3 & DSP Tests
-        run: cmake --build build --config Release --target DublerPy_VST3 dubler_dsp_tests --parallel
+        run: cmake --build build --config Release --target DublerVox_VST3 dubler_dsp_tests --parallel
 
       - name: Run C++ DSP Unit Tests
         run: |
@@ -48,4 +48,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact_name }}
-          path: build/DublerPy_artefacts/**/VST3/DublerPy.vst3
+          path: build/DublerVox_artefacts/**/VST3/DublerVox.vst3

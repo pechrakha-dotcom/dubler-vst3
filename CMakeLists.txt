@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(DublerPyVST3 VERSION 1.0.0 LANGUAGES C CXX)
+project(DublerVoxVST3 VERSION 1.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -28,25 +28,25 @@ if(DUBLER_BUILD_PLUGIN)
     )
     FetchContent_MakeAvailable(JUCE)
 
-    juce_add_plugin(DublerPy
-        COMPANY_NAME                 "DublerPy"
-        BUNDLE_ID                    "com.dublerpy.vst3"
+    juce_add_plugin(DublerVox
+        COMPANY_NAME                 "DublerVox"
+        BUNDLE_ID                    "com.dublervox.vst3"
         IS_SYNTH                     FALSE
         NEEDS_MIDI_INPUT             FALSE
         NEEDS_MIDI_OUTPUT            TRUE
         IS_MIDI_EFFECT               FALSE
         EDITOR_WANTS_KEYBOARD_FOCUS  FALSE
         COPY_PLUGIN_AFTER_BUILD      FALSE
-        PLUGIN_MANUFACTURER_CODE     DbPy
-        PLUGIN_CODE                  Dbl3
+        PLUGIN_MANUFACTURER_CODE     DbVx
+        PLUGIN_CODE                  DvX1
         FORMATS                      VST3 Standalone
-        PRODUCT_NAME                 "DublerPy"
+        PRODUCT_NAME                 "DublerVox"
         VST3_CATEGORIES              "Fx" "Pitch Shift" "Tools"
         MICROPHONE_PERMISSION_ENABLED TRUE
-        MICROPHONE_PERMISSION_TEXT   "DublerPy uses microphone input to convert voice and beatbox into live MIDI."
+        MICROPHONE_PERMISSION_TEXT   "DublerVox uses microphone input to convert voice and beatbox into live MIDI."
     )
 
-    target_sources(DublerPy
+    target_sources(DublerVox
         PRIVATE
             src/PluginProcessor.cpp
             src/PluginProcessor.h
@@ -55,9 +55,9 @@ if(DUBLER_BUILD_PLUGIN)
             src/dsp/DspCore.h
     )
 
-    target_include_directories(DublerPy PRIVATE src)
+    target_include_directories(DublerVox PRIVATE src)
 
-    target_compile_definitions(DublerPy
+    target_compile_definitions(DublerVox
         PUBLIC
             JUCE_WEB_BROWSER=0
             JUCE_USE_CURL=0
@@ -65,7 +65,7 @@ if(DUBLER_BUILD_PLUGIN)
             JUCE_DISPLAY_SPLASH_SCREEN=0
     )
 
-    target_link_libraries(DublerPy
+    target_link_libraries(DublerVox
         PRIVATE
             juce::juce_audio_utils
             juce::juce_audio_processors
@@ -77,8 +77,8 @@ if(DUBLER_BUILD_PLUGIN)
     )
 
     if(MSVC)
-        target_compile_options(DublerPy PRIVATE /O2 /fp:fast)
+        target_compile_options(DublerVox PRIVATE /O2 /fp:fast)
     else()
-        target_compile_options(DublerPy PRIVATE -O3)
+        target_compile_options(DublerVox PRIVATE -O3)
     endif()
 endif()

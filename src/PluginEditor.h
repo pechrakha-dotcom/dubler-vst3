@@ -4,51 +4,113 @@
 #include <array>
 #include <deque>
 #include <utility>
+#include <vector>
 
 #include "PluginProcessor.h"
 
-class DublerAudioProcessorEditor : public juce::AudioProcessorEditor, private juce::Timer {
+class DublerVoxLookAndFeel : public juce::LookAndFeel_V4 {
+public:
+    void drawLinearSlider(juce::Graphics&, int x, int y, int width, int height,
+                          float sliderPos, float minSliderPos, float maxSliderPos,
+                          juce::Slider::SliderStyle, juce::Slider&) override;
+    void drawComboBox(juce::Graphics&, int width, int height, bool isButtonDown,
+                      int buttonX, int buttonY, int buttonW, int buttonH, juce::ComboBox&) override;
+    void drawButtonBackground(juce::Graphics&, juce::Button&, const juce::Colour& backgroundColour,
+                              bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override;
+};
+
+class DublerAudioProcessorEditor : public juce::AudioProcessorEditor,
+                                   public juce::DragAndDropContainer,
+                                   private juce::Timer {
 public:
     explicit DublerAudioProcessorEditor(DublerAudioProcessor&);
-    ~DublerAudioProcessorEditor() override = default;
+    ~DublerAudioProcessorEditor() override;
 
     void paint(juce::Graphics&) override;
     void resized() override;
     void mouseDown(const juce::MouseEvent& e) override;
 
 private:
+    struct NoteBar {
+        int midiNote = -1;
+        float xNorm = 1.0f; // 0 (left) .. 1 (right)
+        float wNorm = 0.0f;
+        bool active = false;
+    };
+
     void timerCallback() override;
-    void drawNoteCard(juce::Graphics&, juce::Rectangle<int> area);
-    void drawScopeAndLevel(juce::Graphics&, juce::Rectangle<int> area);
-    void drawPiano(juce::Graphics&, juce::Rectangle<int> area);
-    void drawDrumPads(juce::Graphics&, juce::Rectangle<int> area);
-    void setupCombo(juce::ComboBox& box, const juce::String& paramId, const juce::StringArray& items);
-    void setupSlider(juce::Slider& slider, juce::Label& label, const juce::String& text, const juce::String& suffix);
+    void updateViewVisibility();
+    void updateSliderLabels();
+    void showSetupGuide();
+    void handleSavePreset();
+    void handleLoadPreset();
+    void handleSaveOrDragMidi();
+
+    void drawMainView(juce::Graphics&);
+    void drawSettingsView(juce::Graphics&);
+    void drawNoteWheel(juce::Graphics&, juce::Rectangle<int> area);
+    void drawLevelBar(juce::Graphics&, juce::Rectangle<int> area);
+    void drawPianoRollStrip(juce::Graphics&, juce::Rectangle<int> area);
+    void drawMiniDrumPads(juce::Graphics&);
+    void drawRowBox(juce::Graphics&, juce::Rectangle<int> row, const juce::String& label);
+    void drawSettingsCard(juce::Graphics&, juce::Rectangle<int> card, const juce::String& title);
+
+    void setupFlatCombo(juce::ComboBox& box, const juce::String& paramId, const juce::StringArray& items);
+    void setupMinimalSlider(juce::Slider& slider);
 
     DublerAudioProcessor& processor_;
+    DublerVoxLookAndFeel lnf_;
     DublerAudioProcessor::UiTelemetry telem_;
-    std::deque<std::pair<double, int>> history_;
-    uint32_t lastDrumSeq_ = 0;
-    std::array<int, 3> padFlash_{{0, 0, 0}}; // KICK, SNARE, HIHAT
-    std::array<juce::Rectangle<int>, 3> padRects_;
+
+    bool showSettings_ = false;
+    bool midnightTheme_ = false;
     int silentTicks_ = 0;
+    uint32_t lastDrumSeq_ = 0;
+    std::array<int, 3> padFlash_{{0, 0, 0}};
+    std::array<juce::Rectangle<int>, 3> miniPadRects_;
+    std::array<juce::Point<float>, 12> wheelNodeCenters_;
+    float wheelNodeRadius_ = 22.0f;
 
-    // Buttons
-    juce::TextButton btnMicHelp_{"Mic Help ?"};
-    juce::TextButton btnTest_{"Test C4"};
-    juce::TextButton btnPanic_{"PANIC"};
-    juce::ToggleButton btnMonitor_{"Dry Monitor"};
-    juce::ToggleButton btnLegato_{"Legato"};
+    std::vector<NoteBar> noteBars_;
+    int lastBarNote_ = -1;
 
-    // Choices
-    juce::ComboBox cbMode_, cbKey_, cbScale_, cbChord_, cbBendMode_, cbBendRange_, cbCcMode_, cbInputCh_;
-    juce::Label lblMode_, lblKey_, lblScale_, lblChord_, lblBend_, lblCc_, lblInputCh_;
+    // ── Header Controls ──────────────────────────────────────────────────────
+    juce::ComboBox cbPreset_;
+    juce::TextButton btnUndo_{"Undo"};
+    juce::TextButton btnBypass_{"Bypass"};
+    juce::TextButton btnPanic_{"Panic"};
+    juce::TextButton btnSettings_{"Settings"};
+    juce::TextButton btnLive_{"LIVE"};
 
-    // Sliders
-    juce::Slider slGate_, slInputGain_, slConf_, slDebounce_, slDrumSens_, slOctave_, slMelCh_, slDrumCh_;
-    juce::Label lblGate_, lblInputGain_, lblConf_, lblDebounce_, lblDrumSens_, lblOctave_, lblMelCh_, lblDrumCh_;
+    // ── Left INPUT Column ────────────────────────────────────────────────────
+    juce::ComboBox cbInputCh_;
+    juce::Slider slInputGain_, slGate_, slSens_, slSmooth_;
+    juce::ComboBox cbMode_;
+    juce::Rectangle<int> levelBarRect_;
 
-    // APVTS attachments
+    // ── Right MELODY / MIDI Column ───────────────────────────────────────────
+    juce::ComboBox cbKey_, cbScale_, cbOctave_, cbBendMode_, cbVelocity_, cbChord_, cbMidiCh_;
+
+    // ── Bottom REC / Drag MIDI Bar ───────────────────────────────────────────
+    juce::TextButton btnRecMidi_{"REC MIDI"};
+    juce::TextButton btnDragMidi_{"Drag MIDI"};
+    juce::Rectangle<int> pianoRollRect_;
+
+    // ── Settings View Controls ───────────────────────────────────────────────
+    juce::TextButton btnCloseSettings_{"Close"};
+    juce::ComboBox cbSetChannel_, cbSetBendRange_, cbSetCc_, cbSetVocalRange_, cbSetTheme_, cbSetMode_, cbSetDrumCh_, cbSetPreset_;
+    juce::Slider slSetGain_, slSetConf_, slSetMinLen_, slSetDrumSens_;
+    juce::ToggleButton btnSetMonitor_{"On"}, btnSetLegato_{"On"};
+    juce::TextButton btnCalibrate_{"Start"};
+    juce::TextButton btnPresetSave_{"Save"}, btnPresetLoad_{"Load"}, btnPresetReset_{"Reset"};
+    juce::TextButton btnSetupGuide_{"Setup guide ->"};
+
+    // Layout rects for paint()
+    juce::Rectangle<int> leftColRect_, centerColRect_, rightColRect_, footerRect_;
+    std::array<juce::Rectangle<int>, 7> rightRows_;
+    std::array<juce::Rectangle<int>, 6> settingsCards_;
+
+    // Cached APVTS attachments
     using ComboAtt = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
     using SliderAtt = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAtt = juce::AudioProcessorValueTreeState::ButtonAttachment;
@@ -56,6 +118,7 @@ private:
     std::vector<std::unique_ptr<ComboAtt>> comboAtts_;
     std::vector<std::unique_ptr<SliderAtt>> sliderAtts_;
     std::vector<std::unique_ptr<ButtonAtt>> buttonAtts_;
+    std::unique_ptr<juce::FileChooser> fileChooser_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DublerAudioProcessorEditor)
 };
