@@ -19,9 +19,30 @@ inline bool isBlackPc(int pc) {
 
 DublerAudioProcessorEditor::DublerAudioProcessorEditor(DublerAudioProcessor& p)
     : AudioProcessorEditor(&p), processor_(p) {
-    setSize(860, 540);
+    setSize(880, 588);
 
     // Header buttons
+    btnMicHelp_.setColour(juce::TextButton::buttonColourId, kBgInput);
+    btnMicHelp_.setColour(juce::TextButton::textColourOffId, kAmber);
+    btnMicHelp_.onClick = [this] {
+        juce::AlertWindow::showMessageBoxAsync(
+            juce::AlertWindow::InfoIcon,
+            "FL Studio Microphone Setup Checklist",
+            "1. FL Studio -> Options -> Audio settings:\n"
+            "   Device = FL Studio ASIO (or ASIO4ALL)\n"
+            "   Click 'Show ASIO panel' -> Input = Your Microphone!\n\n"
+            "2. Load DublerPy on a MIXER Track (NOT Channel Rack!).\n"
+            "   Top-right of that Mixer Track -> Input dropdown -> pick 'In 1' (or Mic).\n"
+            "   Keep input mode on 'External input only' / armed.\n\n"
+            "3. Windows Settings -> Privacy & security -> Microphone:\n"
+            "   Turn ON 'Microphone access' AND 'Let desktop apps access your mic'.\n\n"
+            "4. MIDI Routing inside FL Studio (no loopMIDI needed):\n"
+            "   DublerPy Gear Icon -> Settings -> MIDI Output Port = 1\n"
+            "   Synth / FPC Gear Icon -> Settings -> MIDI Input Port = 1\n\n"
+            "5. If mic level is low, raise 'Input Gain' (+6 to +18 dB) and lower 'Noise Gate'!");
+    };
+    addAndMakeVisible(btnMicHelp_);
+
     btnTest_.setColour(juce::TextButton::buttonColourId, kBgInput);
     btnTest_.setColour(juce::TextButton::textColourOffId, kTextMain);
     btnTest_.onClick = [this] { processor_.requestTestC4(); };
@@ -51,6 +72,7 @@ DublerAudioProcessorEditor::DublerAudioProcessorEditor(DublerAudioProcessor& p)
     setupCombo(cbBendMode_, "bendMode", {"Off", "Vibrato", "Free"});
     setupCombo(cbBendRange_, "bendRange", {"±2", "±12", "±24"});
     setupCombo(cbCcMode_, "ccMode", {"Off", "Vol->CC11", "Vol->CC1", "Vowel->CC74"});
+    setupCombo(cbInputCh_, "inputChannel", {"Auto", "In 1 (L)", "In 2 (R)", "Sum L+R"});
 
     auto initLbl = [this](juce::Label& l, const juce::String& t) {
         l.setText(t, juce::dontSendNotification);
@@ -64,8 +86,12 @@ DublerAudioProcessorEditor::DublerAudioProcessorEditor(DublerAudioProcessor& p)
     initLbl(lblChord_, "Chord");
     initLbl(lblBend_, "Pitch Bend / Range");
     initLbl(lblCc_, "Expression CC");
+    initLbl(lblInputCh_, "Input Ch");
 
     // Sliders
+    setupSlider(slInputGain_, lblInputGain_, "Input Gain", " dB");
+    sliderAtts_.push_back(std::make_unique<SliderAtt>(processor_.apvts, "inputGainDb", slInputGain_));
+
     setupSlider(slGate_, lblGate_, "Noise Gate", " dB");
     sliderAtts_.push_back(std::make_unique<SliderAtt>(processor_.apvts, "gateDb", slGate_));
 
@@ -103,7 +129,7 @@ void DublerAudioProcessorEditor::setupCombo(juce::ComboBox& box, const juce::Str
 void DublerAudioProcessorEditor::setupSlider(juce::Slider& slider, juce::Label& label,
                                              const juce::String& text, const juce::String& suffix) {
     slider.setSliderStyle(juce::Slider::LinearHorizontal);
-    slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 52, 20);
+    slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 54, 20);
     slider.setTextValueSuffix(suffix);
     slider.setColour(juce::Slider::trackColourId, kCyan);
     slider.setColour(juce::Slider::thumbColourId, kTextMain);
@@ -123,9 +149,10 @@ void DublerAudioProcessorEditor::resized() {
     auto b = getLocalBounds().reduced(12);
     // Header
     auto header = b.removeFromTop(42);
-    btnPanic_.setBounds(header.removeFromRight(68).reduced(2, 6));
-    btnTest_.setBounds(header.removeFromRight(76).reduced(2, 6));
-    btnMonitor_.setBounds(header.removeFromRight(106).reduced(2, 8));
+    btnPanic_.setBounds(header.removeFromRight(66).reduced(2, 6));
+    btnTest_.setBounds(header.removeFromRight(72).reduced(2, 6));
+    btnMicHelp_.setBounds(header.removeFromRight(84).reduced(2, 6));
+    btnMonitor_.setBounds(header.removeFromRight(104).reduced(2, 8));
 
     b.removeFromTop(10);
     // Visual row (Note Card + Scope)
@@ -136,19 +163,23 @@ void DublerAudioProcessorEditor::resized() {
     b.removeFromTop(8);
     // Drum pads row
     auto drumRow = b.removeFromTop(50);
-    auto padsArea = drumRow.removeFromLeft(420);
+    auto padsArea = drumRow.removeFromLeft(410);
     int pw = (padsArea.getWidth() - 16) / 3;
     for (int i = 0; i < 3; ++i) {
         padRects_[i] = juce::Rectangle<int>(padsArea.getX() + i * (pw + 8), padsArea.getY(), pw, padsArea.getHeight());
     }
     auto drumRight = drumRow.reduced(12, 4);
+    auto inChArea = drumRight.removeFromLeft(110);
+    lblInputCh_.setBounds(inChArea.removeFromTop(15));
+    cbInputCh_.setBounds(inChArea);
+    drumRight.removeFromLeft(10);
     lblDrumSens_.setBounds(drumRight.removeFromTop(15));
     slDrumSens_.setBounds(drumRight);
 
     b.removeFromTop(10);
     // Controls grid (3 columns)
     auto ctrl = b;
-    ctrl.removeFromBottom(24); // footer
+    ctrl.removeFromBottom(28); // footer + mic diagnostic
     int cw = (ctrl.getWidth() - 16) / 3;
 
     auto col1 = ctrl.removeFromLeft(cw).reduced(10, 8);
@@ -160,49 +191,52 @@ void DublerAudioProcessorEditor::resized() {
     // Col 1: Mode, Key/Scale, Chord
     lblMode_.setBounds(col1.removeFromTop(15));
     cbMode_.setBounds(col1.removeFromTop(24));
-    col1.removeFromTop(6);
+    col1.removeFromTop(8);
     auto keyRow = col1.removeFromTop(40);
-    auto keyL = keyRow.removeFromLeft(72);
+    auto keyL = keyRow.removeFromLeft(74);
     lblKey_.setBounds(keyL.removeFromTop(15));
     cbKey_.setBounds(keyL);
     keyRow.removeFromLeft(6);
     lblScale_.setBounds(keyRow.removeFromTop(15));
     cbScale_.setBounds(keyRow);
-    col1.removeFromTop(6);
+    col1.removeFromTop(8);
     lblChord_.setBounds(col1.removeFromTop(15));
     cbChord_.setBounds(col1.removeFromTop(24));
 
-    // Col 2: Bend, CC, Legato, Oct/Channels
+    // Col 2: Bend, CC, Legato, Oct
     lblBend_.setBounds(col2.removeFromTop(15));
     auto br = col2.removeFromTop(24);
     cbBendMode_.setBounds(br.removeFromLeft(br.getWidth() / 2 - 3));
     br.removeFromLeft(6);
     cbBendRange_.setBounds(br);
-    col2.removeFromTop(6);
+    col2.removeFromTop(8);
     lblCc_.setBounds(col2.removeFromTop(15));
     cbCcMode_.setBounds(col2.removeFromTop(24));
-    col2.removeFromTop(8);
+    col2.removeFromTop(10);
     btnLegato_.setBounds(col2.removeFromTop(22));
-    col2.removeFromTop(4);
+    col2.removeFromTop(8);
     auto octRow = col2.removeFromTop(24);
-    lblOctave_.setBounds(octRow.removeFromLeft(62));
+    lblOctave_.setBounds(octRow.removeFromLeft(56));
     slOctave_.setBounds(octRow);
 
-    // Col 3: Gate, Confidence, Stability, Channels
+    // Col 3: Input Gain, Gate, Confidence, Stability, Channels
+    lblInputGain_.setBounds(col3.removeFromTop(15));
+    slInputGain_.setBounds(col3.removeFromTop(21));
+    col3.removeFromTop(4);
     lblGate_.setBounds(col3.removeFromTop(15));
-    slGate_.setBounds(col3.removeFromTop(22));
+    slGate_.setBounds(col3.removeFromTop(21));
     col3.removeFromTop(4);
     lblConf_.setBounds(col3.removeFromTop(15));
-    slConf_.setBounds(col3.removeFromTop(22));
+    slConf_.setBounds(col3.removeFromTop(21));
     col3.removeFromTop(4);
     lblDebounce_.setBounds(col3.removeFromTop(15));
-    slDebounce_.setBounds(col3.removeFromTop(22));
-    col3.removeFromTop(6);
+    slDebounce_.setBounds(col3.removeFromTop(21));
+    col3.removeFromTop(8);
     auto chRow = col3.removeFromTop(22);
-    lblMelCh_.setBounds(chRow.removeFromLeft(60));
+    lblMelCh_.setBounds(chRow.removeFromLeft(56));
     slMelCh_.setBounds(chRow.removeFromLeft(chRow.getWidth() / 2 - 4));
     chRow.removeFromLeft(6);
-    lblDrumCh_.setBounds(chRow.removeFromLeft(54));
+    lblDrumCh_.setBounds(chRow.removeFromLeft(52));
     slDrumCh_.setBounds(chRow);
 }
 
@@ -220,6 +254,11 @@ void DublerAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
 
 void DublerAudioProcessorEditor::timerCallback() {
     telem_ = processor_.getTelemetry();
+    if (telem_.leftDb <= -88.0f && telem_.rightDb <= -88.0f) {
+        if (silentTicks_ < 300) ++silentTicks_;
+    } else {
+        silentTicks_ = 0;
+    }
     history_.emplace_back(telem_.midiFloat, telem_.activeNote);
     while (history_.size() > 140) history_.pop_front();
 
@@ -247,8 +286,8 @@ void DublerAudioProcessorEditor::paint(juce::Graphics& g) {
     g.setFont(juce::Font(juce::FontOptions(18.0f, juce::Font::bold)));
     g.drawText("DUBLERPY VST3", header.getX() + 14, header.getY(), 170, header.getHeight(), juce::Justification::centredLeft);
     g.setColour(kTextMuted);
-    g.setFont(juce::Font(juce::FontOptions(12.0f)));
-    g.drawText("Direct Audio -> MIDI Out (No loopMIDI needed!)", header.getX() + 165, header.getY(), 300, header.getHeight(), juce::Justification::centredLeft);
+    g.setFont(juce::Font(juce::FontOptions(11.5f)));
+    g.drawText("Direct Audio -> MIDI Out (FL Studio Mixer)", header.getX() + 162, header.getY(), 290, header.getHeight(), juce::Justification::centredLeft);
 
     b.removeFromTop(10);
     auto visRow = b.removeFromTop(148);
@@ -264,7 +303,7 @@ void DublerAudioProcessorEditor::paint(juce::Graphics& g) {
     drawDrumPads(g, b.removeFromTop(50));
 
     b.removeFromTop(10);
-    auto footer = b.removeFromBottom(24);
+    auto footer = b.removeFromBottom(28);
     auto ctrl = b;
     int cw = (ctrl.getWidth() - 16) / 3;
     for (int i = 0; i < 3; ++i) {
@@ -275,10 +314,24 @@ void DublerAudioProcessorEditor::paint(juce::Graphics& g) {
         g.drawRoundedRectangle(card.toFloat(), 6.0f, 1.0f);
     }
 
-    g.setColour(kTextMuted);
-    g.setFont(juce::Font(juce::FontOptions(11.5f)));
-    g.drawText("FL Studio: Drop on Mic Mixer Track -> Wrapper Settings -> MIDI Out Port = 1 -> Set Synth/FPC MIDI In Port = 1",
-               footer, juce::Justification::centredLeft);
+    bool noSignal = (silentTicks_ >= 35);
+    juce::String diag = "IN: " + juce::String(telem_.inputChannels) + "ch " +
+                        juce::String(telem_.sampleRate / 1000) + "kHz  |  L:" +
+                        juce::String(telem_.leftDb, 0) + " R:" + juce::String(telem_.rightDb, 0) + " dB";
+    if (noSignal) {
+        g.setColour(kAmber);
+        g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
+        g.drawText("NO MIC SIGNAL -> FL Audio=ASIO + Mixer Input=Mic (Click 'Mic Help ?')",
+                   footer.removeFromLeft(footer.getWidth() - 250), juce::Justification::centredLeft);
+    } else {
+        g.setColour(kTextMuted);
+        g.setFont(juce::Font(juce::FontOptions(11.5f)));
+        g.drawText("FL: Wrapper Settings -> MIDI Out Port = 1 -> Synth/FPC MIDI In Port = 1",
+                   footer.removeFromLeft(footer.getWidth() - 250), juce::Justification::centredLeft);
+    }
+    g.setColour(noSignal ? kAmber : kCyan);
+    g.setFont(juce::Font(juce::FontOptions(11.0f)));
+    g.drawText(diag, footer, juce::Justification::centredRight);
 }
 
 void DublerAudioProcessorEditor::drawNoteCard(juce::Graphics& g, juce::Rectangle<int> area) {
@@ -288,10 +341,11 @@ void DublerAudioProcessorEditor::drawNoteCard(juce::Graphics& g, juce::Rectangle
     g.drawRoundedRectangle(area.toFloat(), 6.0f, 1.0f);
 
     bool voiced = telem_.activeNote >= 0;
-    g.setColour(voiced ? kGreen : (telem_.gateOpen ? kAmber : kTextMuted));
+    bool noSig = silentTicks_ >= 35;
+    g.setColour(voiced ? kGreen : (telem_.gateOpen ? kAmber : (noSig ? kAmber : kTextMuted)));
     g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
-    g.drawText(voiced ? "● VOICED" : (telem_.gateOpen ? "● LISTENING" : "● IDLE"),
-               area.getX() + 12, area.getY() + 8, 120, 16, juce::Justification::left);
+    g.drawText(voiced ? "● VOICED" : (telem_.gateOpen ? "● LISTENING" : (noSig ? "● NO INPUT" : "● IDLE")),
+               area.getX() + 12, area.getY() + 8, 140, 16, juce::Justification::left);
 
     g.setColour(voiced ? kGreen : kTextMuted);
     g.setFont(juce::Font(juce::FontOptions(48.0f, juce::Font::bold)));

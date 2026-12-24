@@ -31,20 +31,22 @@ private:
     uint32_t lastDrumSeq_ = 0;
     std::array<int, 3> padFlash_{{0, 0, 0}}; // KICK, SNARE, HIHAT
     std::array<juce::Rectangle<int>, 3> padRects_;
+    int silentTicks_ = 0;
 
     // Buttons
+    juce::TextButton btnMicHelp_{"Mic Help ?"};
     juce::TextButton btnTest_{"Test C4"};
     juce::TextButton btnPanic_{"PANIC"};
     juce::ToggleButton btnMonitor_{"Dry Monitor"};
     juce::ToggleButton btnLegato_{"Legato"};
 
     // Choices
-    juce::ComboBox cbMode_, cbKey_, cbScale_, cbChord_, cbBendMode_, cbBendRange_, cbCcMode_;
-    juce::Label lblMode_, lblKey_, lblScale_, lblChord_, lblBend_, lblCc_;
+    juce::ComboBox cbMode_, cbKey_, cbScale_, cbChord_, cbBendMode_, cbBendRange_, cbCcMode_, cbInputCh_;
+    juce::Label lblMode_, lblKey_, lblScale_, lblChord_, lblBend_, lblCc_, lblInputCh_;
 
     // Sliders
-    juce::Slider slGate_, slConf_, slDebounce_, slDrumSens_, slOctave_, slMelCh_, slDrumCh_;
-    juce::Label lblGate_, lblConf_, lblDebounce_, lblDrumSens_, lblOctave_, lblMelCh_, lblDrumCh_;
+    juce::Slider slGate_, slInputGain_, slConf_, slDebounce_, slDrumSens_, slOctave_, slMelCh_, slDrumCh_;
+    juce::Label lblGate_, lblInputGain_, lblConf_, lblDebounce_, lblDrumSens_, lblOctave_, lblMelCh_, lblDrumCh_;
 
     // APVTS attachments
     using ComboAtt = juce::AudioProcessorValueTreeState::ComboBoxAttachment;

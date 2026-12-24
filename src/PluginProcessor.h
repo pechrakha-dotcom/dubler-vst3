@@ -17,6 +17,7 @@ public:
     void releaseResources() override;
 
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
+    using juce::AudioProcessor::processBlock;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
     juce::AudioProcessorEditor* createEditor() override;
@@ -56,6 +57,10 @@ public:
         float centsOffset = 0.0f;
         float confidence = 0.0f;
         float rmsDb = -96.0f;
+        float leftDb = -96.0f;
+        float rightDb = -96.0f;
+        int inputChannels = 0;
+        int sampleRate = 44100;
         int pitchBend = 0;
         int ccValue = 0;
         bool gateOpen = false;
@@ -102,6 +107,10 @@ private:
     std::atomic<float> tCents_{0.0f};
     std::atomic<float> tConf_{0.0f};
     std::atomic<float> tRmsDb_{-96.0f};
+    std::atomic<float> tLeftDb_{-96.0f};
+    std::atomic<float> tRightDb_{-96.0f};
+    std::atomic<int> tInChannels_{0};
+    std::atomic<int> tSampleRate_{44100};
     std::atomic<int> tBend_{0};
     std::atomic<int> tCc_{0};
     std::atomic<bool> tGateOpen_{false};

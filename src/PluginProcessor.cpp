@@ -43,7 +43,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout DublerAudioProcessor::create
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{"gateDb", 1}, "Noise Gate (dB)",
-        juce::NormalisableRange<float>(-70.0f, -10.0f, 0.5f), -42.0f));
+        juce::NormalisableRange<float>(-70.0f, -10.0f, 0.5f), -48.0f));
+
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{"inputGainDb", 1}, "Input Gain (dB)",
+        juce::NormalisableRange<float>(-12.0f, 24.0f, 0.5f), 6.0f));
+
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{"inputChannel", 1}, "Input Channel",
+        juce::StringArray{"Auto", "In 1 (L)", "In 2 (R)", "Sum L+R"}, 0));
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{"confidence", 1}, "Confidence",
@@ -102,11 +110,12 @@ dubler::EngineParams DublerAudioProcessor::readCurrentParams() const {
 
 void DublerAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
     currentSampleRate_ = (sampleRate > 8000.0) ? sampleRate : 44100.0;
+    tSampleRate_.store(static_cast<int>(currentSampleRate_), std::memory_order_relaxed);
     hpf_.configure(75.0, currentSampleRate_);
     yin_.configure(currentSampleRate_, kWindowSize);
     beatbox_.configure(currentSampleRate_);
     ring_.assign(kWindowSize, 0.0f);
-    monoBlock_.reserve(static_cast<size_t>(std::max(512, samplesPerBlock)));
+    monoBlock_.reserve(static_cast<size_t>(std::max(4096, samplesPerBlock)));
     scratchEvents_.clear();
     tracker_.reset(scratchEvents_);
     beatbox_.reset(scratchEvents_);
@@ -157,7 +166,6 @@ void DublerAudioProcessor::pushMidiEvent(const dubler::MidiEvent& ev,
 void DublerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) {
     juce::ScopedNoDenormals noDenormals;
     const int numSamples = buffer.getNumSamples();
-    const int numInCh = getTotalNumInputChannels();
     midiMessages.clear();
     scratchEvents_.clear();
 
@@ -209,13 +217,42 @@ void DublerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
         }
     }
 
+    const int numInCh = std::min(getTotalNumInputChannels(), buffer.getNumChannels());
+    tInChannels_.store(numInCh, std::memory_order_relaxed);
+    tSampleRate_.store(static_cast<int>(currentSampleRate_), std::memory_order_relaxed);
+
     if (numSamples > 0 && numInCh > 0) {
-        // Sum input to mono for DSP
         monoBlock_.resize(static_cast<size_t>(numSamples));
         const float* ch0 = buffer.getReadPointer(0);
         const float* ch1 = (numInCh >= 2) ? buffer.getReadPointer(1) : nullptr;
+
+        const float leftDb = dubler::rmsDbfs(ch0, numSamples);
+        const float rightDb = ch1 ? dubler::rmsDbfs(ch1, numSamples) : -96.0f;
+        tLeftDb_.store(leftDb, std::memory_order_relaxed);
+        tRightDb_.store(rightDb, std::memory_order_relaxed);
+
+        const int chMode = static_cast<int>(apvts.getRawParameterValue("inputChannel")->load());
+        const float gainDb = apvts.getRawParameterValue("inputGainDb")->load();
+        const float gainLin = juce::Decibels::decibelsToGain(gainDb);
+
         for (int i = 0; i < numSamples; ++i) {
-            monoBlock_[i] = ch1 ? (0.5f * (ch0[i] + ch1[i])) : ch0[i];
+            const auto idx = static_cast<size_t>(i);
+            float sample = ch0[i];
+            if (ch1 != nullptr) {
+                if (chMode == 1) {
+                    sample = ch0[i]; // In 1 (L)
+                } else if (chMode == 2) {
+                    sample = ch1[i]; // In 2 (R)
+                } else if (chMode == 3) {
+                    sample = 0.5f * (ch0[i] + ch1[i]); // Sum L+R
+                } else {
+                    // Auto: avoid -6 dB loss when only a single mono mic channel is active!
+                    if (leftDb > rightDb + 9.0f) sample = ch0[i];
+                    else if (rightDb > leftDb + 9.0f) sample = ch1[i];
+                    else sample = 0.5f * (ch0[i] + ch1[i]);
+                }
+            }
+            monoBlock_[idx] = std::clamp(sample * gainLin, -1.0f, 1.0f);
         }
 
         const float hopMs = static_cast<float>((numSamples / currentSampleRate_) * 1000.0);
@@ -233,12 +270,12 @@ void DublerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
         const int win = static_cast<int>(ring_.size());
         if (numSamples >= win) {
             for (int i = 0; i < win; ++i) {
-                ring_[i] = hpf_.processSample(monoBlock_[numSamples - win + i]);
+                ring_[static_cast<size_t>(i)] = hpf_.processSample(monoBlock_[static_cast<size_t>(numSamples - win + i)]);
             }
         } else {
             std::move(ring_.begin() + numSamples, ring_.end(), ring_.begin());
             for (int i = 0; i < numSamples; ++i) {
-                ring_[win - numSamples + i] = hpf_.processSample(monoBlock_[i]);
+                ring_[static_cast<size_t>(win - numSamples + i)] = hpf_.processSample(monoBlock_[static_cast<size_t>(i)]);
             }
         }
 
@@ -292,6 +329,10 @@ DublerAudioProcessor::UiTelemetry DublerAudioProcessor::getTelemetry() const {
     t.centsOffset = tCents_.load(std::memory_order_relaxed);
     t.confidence = tConf_.load(std::memory_order_relaxed);
     t.rmsDb = tRmsDb_.load(std::memory_order_relaxed);
+    t.leftDb = tLeftDb_.load(std::memory_order_relaxed);
+    t.rightDb = tRightDb_.load(std::memory_order_relaxed);
+    t.inputChannels = tInChannels_.load(std::memory_order_relaxed);
+    t.sampleRate = tSampleRate_.load(std::memory_order_relaxed);
     t.pitchBend = tBend_.load(std::memory_order_relaxed);
     t.ccValue = tCc_.load(std::memory_order_relaxed);
     t.gateOpen = tGateOpen_.load(std::memory_order_relaxed);
