@@ -1,0 +1,51 @@
+name: Build DublerPy VST3
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact_name: DublerPy-VST3-Windows
+          - os: macos-latest
+            artifact_name: DublerPy-VST3-macOS
+          - os: ubuntu-latest
+            artifact_name: DublerPy-VST3-Linux
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfreetype-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxcomposite-dev libfontconfig1-dev
+
+      - name: Configure CMake
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build VST3 & DSP Tests
+        run: cmake --build build --config Release --target DublerPy_VST3 dubler_dsp_tests --parallel
+
+      - name: Run C++ DSP Unit Tests
+        run: |
+          if [ -f build/dubler_dsp_tests ]; then
+            ./build/dubler_dsp_tests
+          else
+            ./build/Release/dubler_dsp_tests.exe
+          fi
+        shell: bash
+
+      - name: Upload VST3 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: build/DublerPy_artefacts/**/VST3/DublerPy.vst3
