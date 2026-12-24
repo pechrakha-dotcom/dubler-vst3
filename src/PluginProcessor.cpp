@@ -416,14 +416,41 @@ void DublerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     const dubler::EngineParams p = readCurrentParams();
     applyVocalRangeParam(static_cast<int>(apvts.getRawParameterValue("vocalRange")->load()));
 
-    // Handle Panic
+    // Cleanly release notes when switching Melody / Beatbox / Both mid-note
+    if (p.engineMode != lastEngineMode_) {
+        if (p.engineMode == 1) tracker_.reset(scratchEvents_);
+        else if (p.engineMode == 0) beatbox_.reset(scratchEvents_);
+        for (const auto& ev : scratchEvents_) {
+            pushMidiEvent(ev, midiMessages, 0);
+            recordMidiEvent(ev);
+        }
+        scratchEvents_.clear();
+        lastEngineMode_ = p.engineMode;
+    }
+
+    // Handle Panic (also clears active test/drum pulses & stale telemetry)
     if (panicRequested_.exchange(false, std::memory_order_relaxed)) {
         tracker_.reset(scratchEvents_);
         beatbox_.reset(scratchEvents_);
+        testNoteSamplesLeft_ = 0;
+        manualDrumSamplesLeft_ = 0;
+        for (const auto& ev : scratchEvents_) {
+            pushMidiEvent(ev, midiMessages, 0);
+            recordMidiEvent(ev);
+        }
+        scratchEvents_.clear();
         for (int ch = 1; ch <= 16; ++ch) {
             midiMessages.addEvent(juce::MidiMessage::pitchWheel(ch, 8192), 0);
             midiMessages.addEvent(juce::MidiMessage::allNotesOff(ch), 0);
         }
+        tActiveNote_.store(-1, std::memory_order_relaxed);
+        tChordLow_.store(0, std::memory_order_relaxed);
+        tChordHigh_.store(0, std::memory_order_relaxed);
+        tFreqHz_.store(0.0, std::memory_order_relaxed);
+        tMidiFloat_.store(-1.0, std::memory_order_relaxed);
+        tCents_.store(0.0f, std::memory_order_relaxed);
+        tBend_.store(0, std::memory_order_relaxed);
+        tGateOpen_.store(false, std::memory_order_relaxed);
     }
 
     // Bypass mode passes audio untouched and skips MIDI generation
@@ -527,6 +554,8 @@ void DublerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
                 if (auto* gParam = apvts.getParameter("gateDb")) {
                     gParam->setValueNotifyingHost(gParam->convertTo0to1(suggestedGate));
                 }
+                lastCalibGateDb_.store(suggestedGate, std::memory_order_relaxed);
+                calibFinished_.store(true, std::memory_order_relaxed);
                 calibrating_.store(false, std::memory_order_relaxed);
             }
         }
@@ -586,6 +615,11 @@ void DublerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
             tGateOpen_.store(snap.gateOpen, std::memory_order_relaxed);
         } else {
             tRmsDb_.store(blockDb, std::memory_order_relaxed);
+            tFreqHz_.store(0.0, std::memory_order_relaxed);
+            tMidiFloat_.store(-1.0, std::memory_order_relaxed);
+            tCents_.store(0.0f, std::memory_order_relaxed);
+            tConf_.store(0.0f, std::memory_order_relaxed);
+            tGateOpen_.store(false, std::memory_order_relaxed);
             tActiveNote_.store(-1, std::memory_order_relaxed);
             tChordLow_.store(0, std::memory_order_relaxed);
             tChordHigh_.store(0, std::memory_order_relaxed);

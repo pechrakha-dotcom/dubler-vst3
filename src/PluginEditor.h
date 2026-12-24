@@ -29,6 +29,8 @@ public:
     void paint(juce::Graphics&) override;
     void resized() override;
     void mouseDown(const juce::MouseEvent& e) override;
+    void mouseDrag(const juce::MouseEvent& e) override;
+    void mouseUp(const juce::MouseEvent& e) override;
 
 private:
     struct NoteBar {
@@ -36,15 +38,19 @@ private:
         float xNorm = 1.0f; // 0 (left) .. 1 (right)
         float wNorm = 0.0f;
         bool active = false;
+        int drumKind = 0;   // 0=melody, 1=KICK, 2=SNARE, 3=HIHAT
     };
 
     void timerCallback() override;
     void updateViewVisibility();
-    void updateSliderLabels();
     void showSetupGuide();
     void handleSavePreset();
     void handleLoadPreset();
     void handleSaveOrDragMidi();
+    void syncSensitivitySliderFromConfidence();
+    juce::Colour bgColour() const;
+    juce::Colour cardColour() const;
+    juce::Colour borderColour() const;
 
     void drawMainView(juce::Graphics&);
     void drawSettingsView(juce::Graphics&);
@@ -64,7 +70,12 @@ private:
 
     bool showSettings_ = false;
     bool midnightTheme_ = false;
+    bool dragMidiLaunched_ = false;
+    bool draggingMidi_ = false;
     int silentTicks_ = 0;
+    int calibMsgTicks_ = 0;
+    int drumCenterTicks_ = 0;
+    int lastDrumCenterKind_ = 0;
     uint32_t lastDrumSeq_ = 0;
     std::array<int, 3> padFlash_{{0, 0, 0}};
     std::array<juce::Rectangle<int>, 3> miniPadRects_;
@@ -104,6 +115,7 @@ private:
     juce::TextButton btnCalibrate_{"Start"};
     juce::TextButton btnPresetSave_{"Save"}, btnPresetLoad_{"Load"}, btnPresetReset_{"Reset"};
     juce::TextButton btnSetupGuide_{"Setup guide ->"};
+    juce::TextButton btnTestC4_{"Test C4"};
 
     // Layout rects for paint()
     juce::Rectangle<int> leftColRect_, centerColRect_, rightColRect_, footerRect_;

@@ -82,7 +82,7 @@ DublerAudioProcessorEditor::DublerAudioProcessorEditor(DublerAudioProcessor& p)
 
     // Header controls
     cbPreset_.addItemList(DublerAudioProcessor::getPresetNames(), 1);
-    cbPreset_.setSelectedId(1, juce::dontSendNotification);
+    cbPreset_.setSelectedItemIndex(processor_.getCurrentProgram(), juce::dontSendNotification);
     cbPreset_.setColour(juce::ComboBox::textColourId, kTextMain);
     cbPreset_.onChange = [this] {
         int idx = cbPreset_.getSelectedItemIndex();
@@ -108,11 +108,15 @@ DublerAudioProcessorEditor::DublerAudioProcessorEditor(DublerAudioProcessor& p)
         bool next = !processor_.isBypassed();
         processor_.setBypassed(next);
         btnBypass_.setColour(juce::TextButton::buttonColourId, next ? kAmberDim : kSurface);
-        btnBypass_.setColour(juce::TextButton::textColourOffId, next ? kTextMain : kTextMain);
+        btnBypass_.setColour(juce::TextButton::textColourOffId, kTextMain);
     };
 
     styleHeaderBtn(btnPanic_, kSurface, kTextMain);
-    btnPanic_.onClick = [this] { processor_.requestPanic(); };
+    btnPanic_.onClick = [this] {
+        processor_.requestPanic();
+        for (auto& bar : noteBars_) bar.active = false;
+        lastBarNote_ = -1;
+    };
 
     styleHeaderBtn(btnSettings_, kSurface, kTextMain);
     btnSettings_.onClick = [this] {
@@ -129,6 +133,10 @@ DublerAudioProcessorEditor::DublerAudioProcessorEditor(DublerAudioProcessor& p)
         btnLive_.setButtonText(next ? "LIVE" : "PAUSED");
         btnLive_.setColour(juce::TextButton::buttonColourId, next ? kAmber : kSurface);
         btnLive_.setColour(juce::TextButton::textColourOffId, next ? kBgObsidian : kTextMuted);
+        if (!next) {
+            for (auto& bar : noteBars_) bar.active = false;
+            lastBarNote_ = -1;
+        }
     };
 
     // Left INPUT Column
@@ -137,8 +145,19 @@ DublerAudioProcessorEditor::DublerAudioProcessorEditor(DublerAudioProcessor& p)
     sliderAtts_.push_back(std::make_unique<SliderAtt>(processor_.apvts, "inputGainDb", slInputGain_));
     setupMinimalSlider(slGate_);
     sliderAtts_.push_back(std::make_unique<SliderAtt>(processor_.apvts, "gateDb", slGate_));
+
+    // Intuitive Sensitivity slider (0..100% -> RIGHT = MORE sensitive = lower minConfidence!)
     setupMinimalSlider(slSens_);
-    sliderAtts_.push_back(std::make_unique<SliderAtt>(processor_.apvts, "confidence", slSens_));
+    slSens_.setRange(0.0, 100.0, 1.0);
+    syncSensitivitySliderFromConfidence();
+    slSens_.onValueChange = [this] {
+        if (auto* param = processor_.apvts.getParameter("confidence")) {
+            float sens01 = static_cast<float>(slSens_.getValue() / 100.0);
+            float confPlain = 0.95f - sens01 * (0.95f - 0.40f);
+            param->setValueNotifyingHost(param->convertTo0to1(confPlain));
+        }
+    };
+
     setupMinimalSlider(slSmooth_);
     sliderAtts_.push_back(std::make_unique<SliderAtt>(processor_.apvts, "debounceMs", slSmooth_));
 
@@ -174,6 +193,7 @@ DublerAudioProcessorEditor::DublerAudioProcessorEditor(DublerAudioProcessor& p)
     btnRecMidi_.getProperties().set("borderColour", "ff7f3633");
     btnRecMidi_.onClick = [this] {
         bool next = !processor_.isRecording();
+        if (next) noteBars_.clear();
         processor_.setRecording(next);
         btnRecMidi_.setButtonText(next ? "STOP REC" : "REC MIDI");
         btnRecMidi_.setColour(juce::TextButton::buttonColourId, next ? kRed : kRedBg);
@@ -184,7 +204,12 @@ DublerAudioProcessorEditor::DublerAudioProcessorEditor(DublerAudioProcessor& p)
     btnDragMidi_.setColour(juce::TextButton::buttonColourId, juce::Colours::transparentBlack);
     btnDragMidi_.setColour(juce::TextButton::textColourOffId, kTextMain);
     btnDragMidi_.getProperties().set("noBorder", true);
-    btnDragMidi_.onClick = [this] { handleSaveOrDragMidi(); };
+    btnDragMidi_.setTooltip("Click to save .mid, or drag straight into FL Studio Piano Roll!");
+    btnDragMidi_.addMouseListener(this, false);
+    btnDragMidi_.onClick = [this] {
+        if (!dragMidiLaunched_) handleSaveOrDragMidi();
+        dragMidiLaunched_ = false;
+    };
     addAndMakeVisible(btnDragMidi_);
 
     // ── Settings View Controls ───────────────────────────────────────────────
@@ -265,17 +290,43 @@ DublerAudioProcessorEditor::DublerAudioProcessorEditor(DublerAudioProcessor& p)
     styleInlineAction(btnPresetLoad_, kTextMain);
     btnPresetLoad_.onClick = [this] { handleLoadPreset(); };
     styleInlineAction(btnPresetReset_, kTextMuted);
-    btnPresetReset_.onClick = [this] { processor_.resetToDefaults(); };
+    btnPresetReset_.onClick = [this] {
+        processor_.resetToDefaults();
+        cbPreset_.setSelectedItemIndex(0, juce::dontSendNotification);
+        cbSetPreset_.setSelectedItemIndex(0, juce::dontSendNotification);
+    };
 
     styleInlineAction(btnSetupGuide_, kAmber);
     btnSetupGuide_.onClick = [this] { showSetupGuide(); };
+
+    styleInlineAction(btnTestC4_, kGreen);
+    btnTestC4_.onClick = [this] { processor_.requestTestC4(); };
 
     updateViewVisibility();
     startTimerHz(30);
 }
 
 DublerAudioProcessorEditor::~DublerAudioProcessorEditor() {
+    btnDragMidi_.removeMouseListener(this);
     setLookAndFeel(nullptr);
+}
+
+juce::Colour DublerAudioProcessorEditor::bgColour() const {
+    return midnightTheme_ ? kBgMidnight : kBgObsidian;
+}
+
+juce::Colour DublerAudioProcessorEditor::cardColour() const {
+    return midnightTheme_ ? juce::Colour(0xff121a2c) : kSurface;
+}
+
+juce::Colour DublerAudioProcessorEditor::borderColour() const {
+    return midnightTheme_ ? juce::Colour(0xff24324d) : kBorder;
+}
+
+void DublerAudioProcessorEditor::syncSensitivitySliderFromConfidence() {
+    float conf = processor_.apvts.getRawParameterValue("confidence")->load();
+    float sensPct = std::clamp(((0.95f - conf) / (0.95f - 0.40f)) * 100.0f, 0.0f, 100.0f);
+    slSens_.setValue(std::round(sensPct), juce::dontSendNotification);
 }
 
 void DublerAudioProcessorEditor::setupFlatCombo(juce::ComboBox& box, const juce::String& paramId,
@@ -342,6 +393,7 @@ void DublerAudioProcessorEditor::updateViewVisibility() {
     btnPresetLoad_.setVisible(s);
     btnPresetReset_.setVisible(s);
     btnSetupGuide_.setVisible(s);
+    btnTestC4_.setVisible(s);
 }
 
 void DublerAudioProcessorEditor::resized() {
@@ -426,7 +478,7 @@ void DublerAudioProcessorEditor::resized() {
     cbSetChannel_.setBounds(placeRight(settingsCards_[0], 0, 140));
     slSetGain_.setBounds(placeRight(settingsCards_[0], 1, 140));
     btnSetMonitor_.setBounds(placeRight(settingsCards_[0], 2, 60));
-    btnCalibrate_.setBounds(placeRight(settingsCards_[0], 3, 98));
+    btnCalibrate_.setBounds(placeRight(settingsCards_[0], 3, 120));
 
     // Card 1: MIDI OUTPUT
     cbSetDrumCh_.setBounds(placeRight(settingsCards_[1], 0, 100));
@@ -453,9 +505,15 @@ void DublerAudioProcessorEditor::resized() {
     cbSetMode_.setBounds(placeRight(settingsCards_[5], 0, 120));
     cbSetTheme_.setBounds(placeRight(settingsCards_[5], 1, 120));
     btnSetupGuide_.setBounds(placeRight(settingsCards_[5], 2, 124));
+    btnTestC4_.setBounds(placeRight(settingsCards_[5], 3, 96));
 }
 
 void DublerAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
+    if (e.eventComponent == &btnDragMidi_) {
+        draggingMidi_ = true;
+        dragMidiLaunched_ = false;
+        return;
+    }
     if (showSettings_) return;
     auto pt = e.getPosition();
 
@@ -464,6 +522,8 @@ void DublerAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
         if (miniPadRects_[static_cast<size_t>(i)].contains(pt)) {
             processor_.triggerManualDrum(i + 1);
             padFlash_[static_cast<size_t>(i)] = 6;
+            drumCenterTicks_ = 18;
+            lastDrumCenterKind_ = i + 1;
             repaint();
             return;
         }
@@ -479,9 +539,43 @@ void DublerAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
     }
 }
 
+void DublerAudioProcessorEditor::mouseDrag(const juce::MouseEvent& e) {
+    if (e.eventComponent == &btnDragMidi_ && draggingMidi_ && !dragMidiLaunched_) {
+        if (e.getDistanceFromDragStart() >= 6 && processor_.getRecordedNoteCount() > 0) {
+            dragMidiLaunched_ = true;
+            if (processor_.isRecording()) {
+                processor_.setRecording(false);
+                btnRecMidi_.setButtonText("REC MIDI");
+                btnRecMidi_.setColour(juce::TextButton::buttonColourId, kRedBg);
+                btnRecMidi_.setColour(juce::TextButton::textColourOffId, kRed);
+            }
+            auto tempFile = processor_.exportRecordedMidiToTemp();
+            if (tempFile.existsAsFile()) {
+                performExternalDragDropOfFiles({tempFile.getFullPathName()}, false);
+            }
+        }
+    }
+}
+
+void DublerAudioProcessorEditor::mouseUp(const juce::MouseEvent& e) {
+    if (e.eventComponent == &btnDragMidi_) {
+        draggingMidi_ = false;
+    }
+}
+
 void DublerAudioProcessorEditor::timerCallback() {
     telem_ = processor_.getTelemetry();
     midnightTheme_ = (processor_.apvts.getRawParameterValue("theme")->load() > 0.5f);
+
+    // Keep Undo button visual enabled state synced
+    const bool canUndo = processor_.undoManager.canUndo();
+    btnUndo_.setEnabled(canUndo);
+    btnUndo_.setAlpha(canUndo ? 1.0f : 0.45f);
+
+    // Keep Sensitivity slider bidirectionally synced when Confidence moves in Settings
+    if (!slSens_.isMouseButtonDown()) {
+        syncSensitivitySliderFromConfidence();
+    }
 
     if (telem_.leftDb <= -88.0f && telem_.rightDb <= -88.0f) {
         if (silentTicks_ < 300) ++silentTicks_;
@@ -489,20 +583,31 @@ void DublerAudioProcessorEditor::timerCallback() {
         silentTicks_ = 0;
     }
 
-    if (!processor_.isCalibrating() && btnCalibrate_.getButtonText() != "Start") {
+    // Calibration confirmation text
+    if (processor_.consumeCalibrationFinished()) {
+        btnCalibrate_.setButtonText("Set " + juce::String(processor_.getLastCalibratedGateDb(), 0) + " dB");
+        calibMsgTicks_ = 75; // ~2.5s
+    } else if (calibMsgTicks_ > 0) {
+        --calibMsgTicks_;
+    } else if (!processor_.isCalibrating() && btnCalibrate_.getButtonText() != "Start") {
         btnCalibrate_.setButtonText("Start");
     }
 
-    // Drum pad flash
+    // Drum pad flash + drum piano-roll bar
     if (telem_.drumSeq != lastDrumSeq_) {
         lastDrumSeq_ = telem_.drumSeq;
         if (telem_.lastDrumKind >= 1 && telem_.lastDrumKind <= 3) {
             padFlash_[static_cast<size_t>(telem_.lastDrumKind - 1)] = 6;
+            drumCenterTicks_ = 18;
+            lastDrumCenterKind_ = telem_.lastDrumKind;
+            int drumRowNote = (telem_.lastDrumKind == 1) ? 44 : ((telem_.lastDrumKind == 2) ? 54 : 68);
+            noteBars_.push_back({drumRowNote, 0.985f, 0.02f, false, telem_.lastDrumKind});
         }
     }
     for (int& f : padFlash_) if (f > 0) --f;
+    if (drumCenterTicks_ > 0) --drumCenterTicks_;
 
-    // Update scrolling amber piano-roll bars in footer
+    // Update scrolling piano-roll bars in footer
     const float scrollSpeed = 0.0085f;
     for (auto& bar : noteBars_) {
         if (bar.active) {
@@ -519,7 +624,7 @@ void DublerAudioProcessorEditor::timerCallback() {
     if (telem_.activeNote >= 0) {
         if (telem_.activeNote != lastBarNote_) {
             for (auto& bar : noteBars_) bar.active = false;
-            noteBars_.push_back({telem_.activeNote, 0.99f, 0.01f, true});
+            noteBars_.push_back({telem_.activeNote, 0.99f, 0.01f, true, 0});
             lastBarNote_ = telem_.activeNote;
         }
     } else {
@@ -531,7 +636,7 @@ void DublerAudioProcessorEditor::timerCallback() {
 }
 
 void DublerAudioProcessorEditor::paint(juce::Graphics& g) {
-    g.fillAll(midnightTheme_ ? kBgMidnight : kBgObsidian);
+    g.fillAll(bgColour());
     if (showSettings_) {
         drawSettingsView(g);
     } else {
@@ -578,7 +683,7 @@ void DublerAudioProcessorEditor::drawMainView(juce::Graphics& g) {
 
     float gainVal = processor_.apvts.getRawParameterValue("inputGainDb")->load();
     float gateVal = processor_.apvts.getRawParameterValue("gateDb")->load();
-    int sensPct = static_cast<int>(std::lround(processor_.apvts.getRawParameterValue("confidence")->load() * 100.0f));
+    int sensPct = static_cast<int>(std::lround(slSens_.getValue()));
     int smoothMs = static_cast<int>(std::lround(processor_.apvts.getRawParameterValue("debounceMs")->load()));
 
     drawStatLbl("Level", juce::String(telem_.rmsDb, 0) + " dB", by + 84);
@@ -612,9 +717,9 @@ void DublerAudioProcessorEditor::drawMainView(juce::Graphics& g) {
 }
 
 void DublerAudioProcessorEditor::drawRowBox(juce::Graphics& g, juce::Rectangle<int> row, const juce::String& label) {
-    g.setColour(kSurface);
+    g.setColour(cardColour());
     g.fillRoundedRectangle(row.toFloat(), 7.0f);
-    g.setColour(kBorder);
+    g.setColour(borderColour());
     g.drawRoundedRectangle(row.toFloat(), 7.0f, 1.0f);
     g.setColour(kTextMuted);
     g.setFont(juce::Font(juce::FontOptions(12.0f)));
@@ -622,7 +727,7 @@ void DublerAudioProcessorEditor::drawRowBox(juce::Graphics& g, juce::Rectangle<i
 }
 
 void DublerAudioProcessorEditor::drawLevelBar(juce::Graphics& g, juce::Rectangle<int> area) {
-    g.setColour(kBorder);
+    g.setColour(borderColour());
     g.fillRoundedRectangle(area.toFloat(), 2.5f);
     float norm = std::clamp((telem_.rmsDb + 70.0f) / 70.0f, 0.0f, 1.0f);
     g.setColour(telem_.clipping ? kRed : kAmber);
@@ -636,9 +741,9 @@ void DublerAudioProcessorEditor::drawMiniDrumPads(juce::Graphics& g) {
     for (int i = 0; i < 3; ++i) {
         auto r = miniPadRects_[static_cast<size_t>(i)];
         bool lit = padFlash_[static_cast<size_t>(i)] > 0;
-        g.setColour(lit ? kCols[i] : kSurface);
+        g.setColour(lit ? kCols[i] : cardColour());
         g.fillRoundedRectangle(r.toFloat(), 6.0f);
-        g.setColour(lit ? kCols[i] : kBorder);
+        g.setColour(lit ? kCols[i] : borderColour());
         g.drawRoundedRectangle(r.toFloat(), 6.0f, 1.0f);
         g.setColour(lit ? kBgObsidian : kTextMuted);
         g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
@@ -655,9 +760,9 @@ void DublerAudioProcessorEditor::drawNoteWheel(juce::Graphics& g, juce::Rectangl
     wheelNodeRadius_ = std::max(18.0f, maxR * 0.145f);
 
     // Subtle concentric rings
-    g.setColour(kSurface);
+    g.setColour(cardColour());
     g.fillEllipse(cx - maxR, cy - maxR, maxR * 2.0f, maxR * 2.0f);
-    g.setColour(kBorder);
+    g.setColour(borderColour());
     g.drawEllipse(cx - maxR, cy - maxR, maxR * 2.0f, maxR * 2.0f, 1.2f);
     g.drawEllipse(cx - innerR, cy - innerR, innerR * 2.0f, innerR * 2.0f, 1.0f);
 
@@ -701,7 +806,7 @@ void DublerAudioProcessorEditor::drawNoteWheel(juce::Graphics& g, juce::Rectangl
         } else if (inScale) {
             g.setColour(kSurfaceAlt);
             g.fillEllipse(nx - wheelNodeRadius_, ny - wheelNodeRadius_, wheelNodeRadius_ * 2.0f, wheelNodeRadius_ * 2.0f);
-            g.setColour(kBorder.brighter(0.2f));
+            g.setColour(borderColour().brighter(0.2f));
             g.drawEllipse(nx - wheelNodeRadius_, ny - wheelNodeRadius_, wheelNodeRadius_ * 2.0f, wheelNodeRadius_ * 2.0f, 1.0f);
             g.setColour(kTextMain);
         } else {
@@ -719,27 +824,46 @@ void DublerAudioProcessorEditor::drawNoteWheel(juce::Graphics& g, juce::Rectangl
                    juce::Justification::centred);
     }
 
-    // Center Note Readout
+    // Center Note / Beatbox Readout
     bool voiced = telem_.activeNote >= 0;
     bool noSig = silentTicks_ >= 35;
+    bool beatboxActive = (p.engineMode == 1 && drumCenterTicks_ > 0 && lastDrumCenterKind_ >= 1);
+
+    if (beatboxActive) {
+        static const char* kDrumNames[3] = {"KICK", "SNARE", "HI-HAT"};
+        const juce::Colour kCols[3] = {kRed, kAmber, kGreen};
+        int di = lastDrumCenterKind_ - 1;
+        g.setColour(kCols[di]);
+        g.setFont(juce::Font(juce::FontOptions(40.0f, juce::Font::bold)));
+        g.drawText(kDrumNames[di],
+                   static_cast<int>(cx - innerR), static_cast<int>(cy - 48),
+                   static_cast<int>(innerR * 2.0f), 58, juce::Justification::centred);
+        g.setColour(kTextMuted);
+        g.setFont(juce::Font(juce::FontOptions(13.5f)));
+        g.drawText("Drum Ch " + juce::String(p.drumChannel + 1) + " (FPC)",
+                   static_cast<int>(cx - innerR), static_cast<int>(cy + 12),
+                   static_cast<int>(innerR * 2.0f), 20, juce::Justification::centred);
+        return;
+    }
 
     g.setColour(voiced ? kTextMain : kTextMuted);
     g.setFont(juce::Font(juce::FontOptions(56.0f, juce::Font::bold)));
-    g.drawText(voiced ? dubler::midiToName(telem_.activeNote) : "--",
+    g.drawText(voiced ? dubler::midiToName(telem_.activeNote) : (p.engineMode == 1 ? "DRUM" : "--"),
                static_cast<int>(cx - innerR), static_cast<int>(cy - 54),
                static_cast<int>(innerR * 2.0f), 62, juce::Justification::centred);
 
     g.setColour(kTextMuted);
     g.setFont(juce::Font(juce::FontOptions(14.5f)));
     juce::String freqText = voiced ? (juce::String(telem_.freqHz, 1) + " Hz")
-                                   : (noSig ? "No mic signal" : "Listening...");
+                                   : (!processor_.isLiveEnabled() ? "Paused"
+                                     : (noSig ? "No mic signal" : (p.engineMode == 1 ? "Beatbox ready" : "Listening...")));
     g.drawText(freqText, static_cast<int>(cx - innerR), static_cast<int>(cy + 8),
                static_cast<int>(innerR * 2.0f), 20, juce::Justification::centred);
 
     // Sleek Cents Bar + Glowing Amber Dot
     const float barW = std::min(118.0f, innerR * 1.25f);
     const float barY = cy + 38.0f;
-    g.setColour(kBorder);
+    g.setColour(borderColour());
     g.fillRoundedRectangle(cx - barW * 0.5f, barY, barW, 4.0f, 2.0f);
 
     float cl = voiced ? std::clamp(telem_.centsOffset, -50.0f, 50.0f) : 0.0f;
@@ -758,12 +882,13 @@ void DublerAudioProcessorEditor::drawNoteWheel(juce::Graphics& g, juce::Rectangl
 
 void DublerAudioProcessorEditor::drawPianoRollStrip(juce::Graphics& g, juce::Rectangle<int> area) {
     const float loM = 40.0f, hiM = 78.0f;
+    const juce::Colour drumCols[3] = {kRed, kAmber, kGreen};
     for (const auto& bar : noteBars_) {
         float x = static_cast<float>(area.getX()) + bar.xNorm * static_cast<float>(area.getWidth());
         float w = std::max(6.0f, bar.wNorm * static_cast<float>(area.getWidth()));
         float normY = std::clamp((static_cast<float>(bar.midiNote) - loM) / (hiM - loM), 0.0f, 1.0f);
         float y = static_cast<float>(area.getBottom()) - 6.0f - normY * (static_cast<float>(area.getHeight()) - 14.0f);
-        g.setColour(kAmber);
+        g.setColour(bar.drumKind >= 1 && bar.drumKind <= 3 ? drumCols[bar.drumKind - 1] : kAmber);
         g.fillRoundedRectangle(x, y, w, 6.5f, 2.0f);
     }
 
@@ -776,8 +901,8 @@ void DublerAudioProcessorEditor::drawPianoRollStrip(juce::Graphics& g, juce::Rec
     } else if (processor_.getRecordedNoteCount() > 0) {
         g.setColour(kTextMuted);
         g.setFont(juce::Font(juce::FontOptions(11.0f)));
-        g.drawText("Take ready: " + juce::String(processor_.getRecordedNoteCount()) + " notes",
-                   area.getX() + 4, area.getY() + 2, 180, 14, juce::Justification::left);
+        g.drawText("Take ready: " + juce::String(processor_.getRecordedNoteCount()) + " notes (drag/click ->)",
+                   area.getX() + 4, area.getY() + 2, 240, 14, juce::Justification::left);
     }
 }
 
@@ -798,7 +923,7 @@ void DublerAudioProcessorEditor::drawSettingsView(juce::Graphics& g) {
         int ry = c.getY() + 40 + rowIdx * 28;
         g.setColour(kTextMuted);
         g.setFont(juce::Font(juce::FontOptions(12.5f)));
-        g.drawText(label, c.getX() + 18, ry, 180, 24, juce::Justification::centredLeft);
+        g.drawText(label, c.getX() + 18, ry, 195, 24, juce::Justification::centredLeft);
         if (rightVal.isNotEmpty()) {
             g.setColour(kTextMain);
             g.drawText(rightVal, c.getRight() - 210, ry, 192, 24, juce::Justification::centredRight);
@@ -852,12 +977,13 @@ void DublerAudioProcessorEditor::drawSettingsView(juce::Graphics& g) {
     drawSetRow(5, 0, "Mode");
     drawSetRow(5, 1, "Theme");
     drawSetRow(5, 2, "Help");
+    drawSetRow(5, 3, "MIDI check");
 }
 
 void DublerAudioProcessorEditor::drawSettingsCard(juce::Graphics& g, juce::Rectangle<int> card, const juce::String& title) {
-    g.setColour(kSurface);
+    g.setColour(cardColour());
     g.fillRoundedRectangle(card.toFloat(), 10.0f);
-    g.setColour(kBorder);
+    g.setColour(borderColour());
     g.drawRoundedRectangle(card.toFloat(), 10.0f, 1.0f);
     g.setColour(kAmber);
     g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));

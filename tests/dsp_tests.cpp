@@ -2,6 +2,7 @@
 #include <cmath>
 #include <iostream>
 #include <random>
+#include <set>
 #include <vector>
 
 #include "dsp/DspCore.h"
@@ -13,7 +14,8 @@ std::vector<float> genVocal(double freqHz, int n, double sr, double& phase, floa
     double omega = 2.0 * dubler::kPi * freqHz;
     for (int i = 0; i < n; ++i) {
         double p = phase + omega * (static_cast<double>(i) / sr);
-        out[i] = amp * static_cast<float>(0.55 * std::sin(p) + 0.28 * std::sin(2.0 * p) + 0.12 * std::sin(3.0 * p) + 0.05 * std::sin(4.0 * p));
+        out[i] = amp * static_cast<float>(
+            0.55 * std::sin(p) + 0.28 * std::sin(2.0 * p) + 0.12 * std::sin(3.0 * p) + 0.05 * std::sin(4.0 * p));
     }
     phase = std::fmod(phase + omega * (static_cast<double>(n) / sr), 2.0 * dubler::kPi);
     return out;
@@ -31,7 +33,7 @@ std::vector<float> genDrum(int kind, double sr = 44100.0, int n = 4800) {
             double f = 52.0 + 93.0 * std::exp(-t * 28.0);
             phase += 2.0 * dubler::kPi * f / sr;
             out[i] = static_cast<float>(0.85 * std::sin(phase) * std::exp(-t * 18.0));
-        } else if (kind == 2) { // SNARE (mid-body 220 Hz + band-limited 500-2200 Hz noise)
+        } else if (kind == 2) { // SNARE
             float body = static_cast<float>(0.65 * std::sin(2.0 * dubler::kPi * 220.0 * t) * std::exp(-t * 22.0));
             float raw = dist(rng);
             float mid = 0.28f * raw + 0.44f * prev;
@@ -47,35 +49,85 @@ std::vector<float> genDrum(int kind, double sr = 44100.0, int n = 4800) {
     return out;
 }
 
+// Helper mirroring PluginProcessor's full Mic -> HPF -> YIN -> Tracker -> MIDI path
+std::vector<int> runMelodyPipeline(const std::vector<int>& expectedNotes,
+                                   double sr, int blockSize, float inputAmp,
+                                   float gainLinear, dubler::EngineParams p) {
+    dubler::BiquadHighPass hpf(75.0, sr);
+    dubler::YinPitchDetector yin(sr, 2048);
+    dubler::NoteTracker tracker;
+    std::vector<float> ring(2048, 0.0f);
+    std::vector<dubler::MidiEvent> evs;
+    std::vector<int> noteOns;
+    dubler::TelemetrySnapshot snap;
+
+    double phase = 0.0;
+    const float hopMs = static_cast<float>(blockSize / sr * 1000.0);
+
+    for (int note : expectedNotes) {
+        double freq = dubler::midiToFreq(note);
+        // 220 ms voiced
+        int voicedBlocks = static_cast<int>(0.22 * sr / blockSize);
+        for (int b = 0; b < voicedBlocks; ++b) {
+            auto w = genVocal(freq, blockSize, sr, phase, inputAmp);
+            std::move(ring.begin() + blockSize, ring.end(), ring.begin());
+            for (int i = 0; i < blockSize; ++i) {
+                float s = std::clamp(w[i] * gainLinear, -1.0f, 1.0f);
+                ring[2048 - blockSize + i] = hpf.processSample(s);
+            }
+            evs.clear();
+            auto f = yin.detect(ring.data(), 2048);
+            tracker.process(f, hopMs, p, evs, snap);
+            for (const auto& e : evs) {
+                if (e.kind == dubler::MidiEvent::Kind::NoteOn) noteOns.push_back(e.note);
+            }
+        }
+        // 80 ms silence gap
+        int gapBlocks = static_cast<int>(0.08 * sr / blockSize);
+        for (int b = 0; b < gapBlocks; ++b) {
+            std::move(ring.begin() + blockSize, ring.end(), ring.begin());
+            for (int i = 0; i < blockSize; ++i) ring[2048 - blockSize + i] = hpf.processSample(0.0f);
+            evs.clear();
+            auto f = yin.detect(ring.data(), 2048);
+            tracker.process(f, hopMs, p, evs, snap);
+        }
+    }
+    evs.clear();
+    tracker.reset(evs);
+    return noteOns;
+}
+
 } // namespace
 
 int main() {
     constexpr double sr = 44100.0;
     constexpr int win = 2048;
 
-    // 1. Scale quantization & chord voicings
+    // 1. Scale quantization & chord voicings (Power, Triad, Seventh)
     assert(dubler::midiToName(60) == "C4");
-    assert(dubler::quantizeToScale(61.05, 0, 1, 60, 35.0) == 60); // hysteresis holds C4
-    assert(dubler::quantizeToScale(61.60, 0, 1, 60, 35.0) == 62); // clearly moves to D4
+    assert(dubler::quantizeToScale(61.05, 0, 1, 60, 35.0) == 60);
+    assert(dubler::quantizeToScale(61.60, 0, 1, 60, 35.0) == 62);
+    auto p5 = dubler::buildChord(60, 0, 1, 1);
+    assert((p5 == std::vector<int>{60, 67}));
     auto triad = dubler::buildChord(60, 0, 1, 2);
-    assert(triad.size() == 3 && triad[0] == 60 && triad[1] == 64 && triad[2] == 67);
-    std::cout << "[PASS] Music theory & chord voicings\n";
+    assert((triad == std::vector<int>{60, 64, 67}));
+    auto sev = dubler::buildChord(60, 0, 1, 3);
+    assert((sev == std::vector<int>{60, 64, 67, 71}));
+    std::cout << "[PASS] 1. Music theory, hysteresis & chord voicings\n";
 
-    // 2. High-pass filter attenuates 20 Hz rumble while passing 220 Hz voice
+    // 2. High-pass filter attenuates 20 Hz rumble while preserving 220 Hz voice
     dubler::BiquadHighPass hpf(75.0, sr);
     std::vector<float> rumble(44100), voice(44100);
     for (int i = 0; i < 44100; ++i) {
-        double t = i / sr;
-        rumble[i] = hpf.processSample(static_cast<float>(std::sin(2.0 * dubler::kPi * 20.0 * t)));
+        rumble[i] = hpf.processSample(static_cast<float>(std::sin(2.0 * dubler::kPi * 20.0 * i / sr)));
     }
     hpf.reset();
     for (int i = 0; i < 44100; ++i) {
-        double t = i / sr;
-        voice[i] = hpf.processSample(static_cast<float>(std::sin(2.0 * dubler::kPi * 220.0 * t)));
+        voice[i] = hpf.processSample(static_cast<float>(std::sin(2.0 * dubler::kPi * 220.0 * i / sr)));
     }
     assert(dubler::rmsDbfs(rumble.data() + 22050, 22050) < -20.0f);
     assert(dubler::rmsDbfs(voice.data() + 22050, 22050) > -4.0f);
-    std::cout << "[PASS] Biquad high-pass filter\n";
+    std::cout << "[PASS] 2. Biquad high-pass filter\n";
 
     // 3. YIN pitch accuracy across vocal range E2..C6
     dubler::YinPitchDetector yin(sr, win);
@@ -86,45 +138,90 @@ int main() {
         auto frame = yin.detect(w.data(), win);
         assert(frame.freqHz > 0.0);
         double errCents = std::abs(1200.0 * std::log2(frame.freqHz / target));
-        if (errCents >= 15.0) {
-            std::cerr << "YIN err for MIDI " << midi << ": " << errCents << " cents\n";
-            return 1;
-        }
+        assert(errCents < 15.0);
         assert(frame.confidence > 0.80);
     }
-    std::cout << "[PASS] YIN vocal pitch accuracy (E2..C6)\n";
+    std::cout << "[PASS] 3. YIN vocal pitch accuracy (E2..C6)\n";
 
-    // 4. NoteTracker debounce, pitch bend & channel-change safety
-    dubler::NoteTracker tracker;
+    // 4. End-to-end quiet dynamic mic (+12 dB gain) -> exact FL Studio MIDI melody
     dubler::EngineParams p;
-    p.midiChannel = 0;
-    p.debounceMs = 20.0f;
-    p.bendMode = 1;
-    p.bendRange = 2;
-    p.bendDeadzone = 5.0f;
+    p.keyRoot = 0;
+    p.scaleIndex = 1; // C Major
+    p.gateDb = -42.0f;
+    p.debounceMs = 25.0f;
+    p.releaseMs = 35.0f;
+    std::vector<int> melody{60, 62, 64, 67, 69};
+    float quietAmp = 0.015f; // ~-40 dBFS raw vocal mic!
+    float boost12Db = std::pow(10.0f, 12.0f / 20.0f);
+    auto outMelody = runMelodyPipeline(melody, sr, 512, quietAmp, boost12Db, p);
+    if (outMelody != melody) {
+        std::cerr << "Quiet mic melody mismatch! Got: ";
+        for (int n : outMelody) std::cerr << n << " ";
+        std::cerr << "\n";
+        return 1;
+    }
+    std::cout << "[PASS] 4. End-to-end quiet mic (+12 dB gain) -> exact MIDI melody\n";
+
+    // 5. Chord Trigger Mode end-to-end (sing C4 -> emits C4, E4, G4)
+    p.chordMode = 2; // Triad
+    auto chordOut = runMelodyPipeline({60}, sr, 512, 0.4f, 1.0f, p);
+    std::set<int> chordSet(chordOut.begin(), chordOut.end());
+    assert((chordSet == std::set<int>{60, 64, 67}));
+    p.chordMode = 0;
+    std::cout << "[PASS] 5. End-to-end Chord Trigger (Triad)\n";
+
+    // 6. Velocity modes (Fixed 100 vs Dynamic) + CC11 + Pitch Bend + Channel safety
+    dubler::NoteTracker tracker;
     std::vector<dubler::MidiEvent> evs;
     dubler::TelemetrySnapshot snap;
+    p.velocityMode = 3; // Fixed
+    p.fixedVelocity = 104;
+    p.ccMode = 1;       // Vol -> CC11
+    p.bendMode = 1;     // Vibrato
+    p.bendRange = 2;
+    p.bendDeadzone = 5.0f;
+    p.debounceMs = 20.0f;
+    p.midiChannel = 0;
 
     dubler::PitchFrame fC4{dubler::midiToFreq(60), 0.95, -20.0f, 0.3f};
     tracker.process(fC4, 10.0f, p, evs, snap);
-    assert(evs.empty()); // debounced
-    tracker.process(fC4, 10.0f, p, evs, snap);
-    assert(evs.size() == 1 && evs[0].kind == dubler::MidiEvent::Kind::NoteOn && evs[0].note == 60);
-
+    for (const auto& e : evs) assert(e.kind != dubler::MidiEvent::Kind::NoteOn); // NoteOn debounced
     evs.clear();
-    p.midiChannel = 4; // switch channel mid-note
-    tracker.reset(evs);
-    bool foundOffOnCh0 = false;
+    tracker.process(fC4, 10.0f, p, evs, snap);
+    bool gotFixed104 = false;
     for (const auto& e : evs) {
-        if (e.kind == dubler::MidiEvent::Kind::NoteOff && e.channel == 0 && e.note == 60) foundOffOnCh0 = true;
+        if (e.kind == dubler::MidiEvent::Kind::NoteOn && e.note == 60 && e.velocity == 104) gotFixed104 = true;
     }
-    assert(foundOffOnCh0);
-    std::cout << "[PASS] NoteTracker debounce & channel-change safety\n";
+    assert(gotFixed104);
+    assert(snap.ccValue > 0);
 
-    // 5. Beatbox detector classification (Kick / Hi-Hat / Snare)
+    // Sharp vibrato (2 consecutive frames pass 3-frame median filter -> positive pitch bend)
+    evs.clear();
+    dubler::PitchFrame fSharp{dubler::midiToFreq(60.4), 0.95, -20.0f, 0.3f};
+    tracker.process(fSharp, 10.0f, p, evs, snap);
+    tracker.process(fSharp, 10.0f, p, evs, snap);
+    bool gotPosBend = false;
+    for (const auto& e : evs) {
+        if (e.kind == dubler::MidiEvent::Kind::PitchWheel && e.pitch > 0) gotPosBend = true;
+    }
+    assert(gotPosBend);
+
+    // Mid-note channel switch still releases note on original channel 0
+    evs.clear();
+    p.midiChannel = 5;
+    tracker.reset(evs);
+    bool releasedCh0 = false;
+    for (const auto& e : evs) {
+        if (e.kind == dubler::MidiEvent::Kind::NoteOff && e.channel == 0 && e.note == 60) releasedCh0 = true;
+    }
+    assert(releasedCh0);
+    std::cout << "[PASS] 6. Velocity curves, CC11, pitch bend & channel safety\n";
+
+    // 7. Beatbox Kick / Hi-Hat / Snare classification & NoteOff cleanup
     dubler::BeatboxDetector bb;
     bb.configure(sr);
     std::vector<int> hits;
+    int drumOn = 0, drumOff = 0;
     for (int kind : {1, 3, 2, 3}) {
         auto d = genDrum(kind, sr, 4800);
         d.resize(9600, 0.0f);
@@ -132,16 +229,19 @@ int main() {
             evs.clear();
             int h = bb.process(d.data() + pos, 512, static_cast<float>(512.0 / sr * 1000.0), p, evs);
             if (h > 0) hits.push_back(h);
+            for (const auto& e : evs) {
+                if (e.kind == dubler::MidiEvent::Kind::NoteOn) ++drumOn;
+                if (e.kind == dubler::MidiEvent::Kind::NoteOff) ++drumOff;
+            }
         }
     }
-    if (hits.size() != 4 || hits[0] != 1 || hits[1] != 3 || hits[2] != 2 || hits[3] != 3) {
-        std::cerr << "Beatbox hits mismatch: ";
-        for (int h : hits) std::cerr << h << " ";
-        std::cerr << "\n";
-        return 1;
-    }
-    std::cout << "[PASS] Beatbox Kick/HiHat/Snare classification\n";
+    evs.clear();
+    bb.reset(evs);
+    for (const auto& e : evs) if (e.kind == dubler::MidiEvent::Kind::NoteOff) ++drumOff;
+    assert((hits == std::vector<int>{1, 3, 2, 3}));
+    assert(drumOn == 4 && drumOff == 4); // zero stuck drum notes!
+    std::cout << "[PASS] 7. Beatbox Kick/HiHat/Snare classification & zero stuck notes\n";
 
-    std::cout << "\nALL C++ DSP TESTS PASSED!\n";
+    std::cout << "\nALL 7 END-TO-END C++ DSP TESTS PASSED!\n";
     return 0;
 }

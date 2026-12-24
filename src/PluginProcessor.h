@@ -64,6 +64,8 @@ public:
     // Noise floor auto-calibration
     void startNoiseCalibration();
     bool isCalibrating() const { return calibrating_.load(std::memory_order_relaxed); }
+    float getLastCalibratedGateDb() const { return lastCalibGateDb_.load(std::memory_order_relaxed); }
+    bool consumeCalibrationFinished() { return calibFinished_.exchange(false, std::memory_order_relaxed); }
 
     // Live MIDI Recorder -> .mid export for FL Studio Drag & Drop
     void setRecording(bool rec);
@@ -125,6 +127,7 @@ private:
     int lastBlockSize_ = 512;
     int currentPresetIndex_ = 0;
     int lastVocalRange_ = 0;
+    int lastEngineMode_ = 0;
 
     // One-shot pulse states
     int testNoteSamplesLeft_ = 0;
@@ -135,6 +138,8 @@ private:
 
     // Noise calibration state
     std::atomic<bool> calibrating_{false};
+    std::atomic<bool> calibFinished_{false};
+    std::atomic<float> lastCalibGateDb_{-42.0f};
     int calibSamplesLeft_ = 0;
     float calibPeakDb_ = -96.0f;
 
