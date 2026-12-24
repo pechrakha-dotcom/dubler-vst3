@@ -48,6 +48,7 @@ private:
     void handleLoadPreset();
     void handleSaveOrDragMidi();
     void syncSensitivitySliderFromConfidence();
+    void refreshDirectMidiPorts();
     juce::Colour bgColour() const;
     juce::Colour cardColour() const;
     juce::Colour borderColour() const;
@@ -116,6 +117,8 @@ private:
     juce::TextButton btnPresetSave_{"Save"}, btnPresetLoad_{"Load"}, btnPresetReset_{"Reset"};
     juce::TextButton btnSetupGuide_{"Setup guide ->"};
     juce::TextButton btnTestC4_{"Test C4"};
+    juce::ComboBox cbSetLoopMidi_;
+    juce::TextButton btnRefreshMidi_{"↻"};
 
     // Layout rects for paint()
     juce::Rectangle<int> leftColRect_, centerColRect_, rightColRect_, footerRect_;

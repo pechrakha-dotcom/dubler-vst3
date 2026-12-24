@@ -1,4 +1,4 @@
-name: Build DublerVox VST3
+name: Build DublerVox VST3 & Standalone
 
 on:
   push:
@@ -9,16 +9,15 @@ jobs:
   build:
     name: Build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: windows-latest
-            artifact_name: DublerVox-VST3-Windows
-          - os: macos-latest
-            artifact_name: DublerVox-VST3-macOS
+            artifact_name: DublerVox-Windows-VST3-and-EXE
           - os: ubuntu-latest
-            artifact_name: DublerVox-VST3-Linux
+            artifact_name: DublerVox-Linux-VST3-and-Standalone
 
     steps:
       - uses: actions/checkout@v4
@@ -32,8 +31,8 @@ jobs:
       - name: Configure CMake
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release
 
-      - name: Build VST3 & DSP Tests
-        run: cmake --build build --config Release --target DublerVox_VST3 dubler_dsp_tests --parallel
+      - name: Build VST3, Standalone EXE & DSP Tests
+        run: cmake --build build --config Release --target DublerVox_VST3 DublerVox_Standalone dubler_dsp_tests --parallel
 
       - name: Run C++ DSP Unit Tests
         run: |
@@ -44,8 +43,11 @@ jobs:
           fi
         shell: bash
 
-      - name: Upload VST3 Artifact
+      - name: Upload VST3 + Standalone Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact_name }}
-          path: build/DublerVox_artefacts/**/VST3/DublerVox.vst3
+          path: |
+            build/DublerVox_artefacts/**/VST3/DublerVox.vst3
+            build/DublerVox_artefacts/**/Standalone/DublerVox.exe
+            build/DublerVox_artefacts/**/Standalone/DublerVox

@@ -7,6 +7,7 @@
 #include <mutex>
 #include <vector>
 
+#include "DirectMidiSender.h"
 #include "dsp/DspCore.h"
 
 class DublerAudioProcessor : public juce::AudioProcessor {
@@ -50,6 +51,14 @@ public:
     bool savePresetToFile(const juce::File& file);
     bool loadPresetFromFile(const juce::File& file);
     static juce::StringArray getPresetNames();
+
+    // Direct MIDI Output (loopMIDI / DublerMIDI -> FL Studio red Record button!)
+    juce::StringArray getDirectMidiPortNames() const { return directMidi_.getAvailablePortNames(); }
+    bool selectDirectMidiPort(int index); // -1 = Off (VST Host Wrapper only)
+    bool autoConnectLoopMidi();
+    bool isDirectMidiOpen() const { return directMidi_.isOpen(); }
+    juce::String getActiveDirectMidiPortName() const { return directMidi_.getActivePortName(); }
+    bool isStandalone() const { return wrapperType == wrapperType_Standalone; }
 
     // Thread-safe GUI actions
     void requestPanic() { panicRequested_.store(true, std::memory_order_relaxed); }
@@ -110,11 +119,14 @@ private:
     };
 
     void pushMidiEvent(const dubler::MidiEvent& ev, juce::MidiBuffer& midiOut, int samplePos);
+    void emitMidiEvent(const dubler::MidiEvent& ev, juce::MidiBuffer& midiOut, int samplePos);
     void applyVocalRangeParam(int rangeIndex);
     void setParamNormalized(const juce::String& id, float plainValue);
     void recordMidiEvent(const dubler::MidiEvent& ev);
     void writeMidiFile(juce::MidiFile& outFile) const;
 
+    DirectMidiSender directMidi_;
+    juce::String savedMidiPortName_;
     dubler::BiquadHighPass hpf_;
     dubler::YinPitchDetector yin_;
     dubler::NoteTracker tracker_;

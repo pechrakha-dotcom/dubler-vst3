@@ -52,6 +52,7 @@ if(DUBLER_BUILD_PLUGIN)
             src/PluginProcessor.h
             src/PluginEditor.cpp
             src/PluginEditor.h
+            src/DirectMidiSender.h
             src/dsp/DspCore.h
     )
 

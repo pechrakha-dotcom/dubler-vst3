@@ -26,14 +26,18 @@
 6. ពិនិត្យ `L / R dB` ក្នុង DublerVox — បើខ្សោយ សូមទាញ **`Input Gain`** ឡើង (`+6..+18 dB`) ឬចុច **`Settings → Calibrate noise`**។
 
 ### ជំហាន B — ចេញជា MIDI លើ FL Studio Pattern / Piano Roll (មាន 3 វិធី!)
-1. **វិធីងាយ & 100% ជាក់លាក់ — `REC MIDI` → `↓ Drag MIDI` (VST3)**
+1. **វិធីល្អបំផុត — ចុចប៊ូតុង Record ក្រហមរបស់ FL Studio ផ្ទាល់ (`DublerVox.exe` + `loopMIDI`)!**
+   - បើក **loopMIDI** នៅលើ Windows → បង្កើត port ឈ្មោះ **`DublerMIDI`**។
+   - បើក **`DublerVox.exe`** (Standalone ជាមួយ UI Note Wheel Pro!) → ចុច `Options → Audio/MIDI Settings` ខាងលើជ្រើស **Microphone** (`128/256 samples`) → ក្នុង **`Settings → MIDI OUTPUT → loopMIDI Port`** ជ្រើស **`DublerMIDI`** (វា Auto-connect ដោយស្វ័យប្រវត្តិ!)។
+   - ក្នុង **FL Studio**: ចុច **`F10` (MIDI Settings)** → ផ្នែក **Input** → ជ្រើស **`DublerMIDI`** → ចុច **Enable**។
+   - ជ្រើស Synth/Piano/FPC → ចុច **ប៊ូតុង Record ក្រហម** ក្នុង FL Studio → Play → ច្រៀង/Beatbox → **ណោតរត់គូរចូល Piano Roll លើ Pattern Real-Time ភ្លាមៗ!**
+   - *(ចំណាំ៖ **`DublerVox.vst3`** ក៏មាន **`loopMIDI Port`** ដូចគ្នានេះដែរ!)*
+2. **វិធី Drag & Drop — `REC MIDI` → `↓ Drag MIDI` (`DublerVox.vst3`)**
    - ចុច **`● REC MIDI`** → ច្រៀង/Beatbox → ចុច **`STOP REC`** → អូស **`↓ Drag MIDI`** (ឬចុច Save `.mid`) ទម្លាក់ផ្ទាល់ចូល **FL Studio Pattern / Piano Roll**!
-2. **វិធី Live Playback ក្នុង FL Studio (VST3)**
+3. **វិធី Live លើ VST3 — `Burn MIDI to`**
    - `DublerVox` **Gear Icon → Settings → `MIDI Output Port = 1`**
    - Synth / Piano / FPC **Gear Icon → Settings → `MIDI Input Port = 1`**
-   - *(ចង់កត់ចូល Pattern ភ្លាមៗក្នុង FL Studio → ចុច Right-click លើ Synth ក្នុង Channel Rack → **`Burn MIDI to → Current pattern`** ពេលកំពុង Play/Record!)*
-3. **វិធីចុច Record Button ផ្ទាល់ក្នុង FL Studio (Python + `loopMIDI`)**
-   - ប្រើថត `dubler_py` + `loopMIDI` (`DublerMIDI`) → FL Studio ចាត់ទុកដូច MIDI Keyboard ខាងក្រៅ ដូច្នេះចុច Record ក្នុង FL Studio ណោតរត់ចូល Pattern ភ្លាមៗ!
+   - Right-click លើ Synth ក្នុង Channel Rack → **`Burn MIDI to → Current pattern`**!
 
 ---
 

@@ -302,8 +302,37 @@ DublerAudioProcessorEditor::DublerAudioProcessorEditor(DublerAudioProcessor& p)
     styleInlineAction(btnTestC4_, kGreen);
     btnTestC4_.onClick = [this] { processor_.requestTestC4(); };
 
+    // Direct loopMIDI port picker (for FL Studio red Record button -> Piano Roll!)
+    cbSetLoopMidi_.getProperties().set("rowless", true);
+    cbSetLoopMidi_.setJustificationType(juce::Justification::centredRight);
+    cbSetLoopMidi_.setColour(juce::ComboBox::textColourId, kTextMain);
+    cbSetLoopMidi_.setColour(juce::ComboBox::backgroundColourId, juce::Colours::transparentBlack);
+    cbSetLoopMidi_.setColour(juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
+    cbSetLoopMidi_.onChange = [this] {
+        int sel = cbSetLoopMidi_.getSelectedItemIndex();
+        processor_.selectDirectMidiPort(sel - 1); // 0 = Off (Host Wrapper), 1..N = MIDI output device
+        repaint();
+    };
+    addAndMakeVisible(cbSetLoopMidi_);
+
+    styleInlineAction(btnRefreshMidi_, kAmber);
+    btnRefreshMidi_.onClick = [this] { refreshDirectMidiPorts(); };
+
+    refreshDirectMidiPorts();
     updateViewVisibility();
     startTimerHz(30);
+}
+
+void DublerAudioProcessorEditor::refreshDirectMidiPorts() {
+    auto names = processor_.getDirectMidiPortNames();
+    cbSetLoopMidi_.clear(juce::dontSendNotification);
+    cbSetLoopMidi_.addItem("Off (VST Host)", 1);
+    for (int i = 0; i < names.size(); ++i) {
+        cbSetLoopMidi_.addItem(names[i], i + 2);
+    }
+    auto active = processor_.getActiveDirectMidiPortName();
+    int activeIdx = names.indexOf(active);
+    cbSetLoopMidi_.setSelectedId(activeIdx >= 0 ? activeIdx + 2 : 1, juce::dontSendNotification);
 }
 
 DublerAudioProcessorEditor::~DublerAudioProcessorEditor() {
@@ -394,6 +423,8 @@ void DublerAudioProcessorEditor::updateViewVisibility() {
     btnPresetReset_.setVisible(s);
     btnSetupGuide_.setVisible(s);
     btnTestC4_.setVisible(s);
+    cbSetLoopMidi_.setVisible(s);
+    btnRefreshMidi_.setVisible(s);
 }
 
 void DublerAudioProcessorEditor::resized() {
@@ -480,11 +511,14 @@ void DublerAudioProcessorEditor::resized() {
     btnSetMonitor_.setBounds(placeRight(settingsCards_[0], 2, 60));
     btnCalibrate_.setBounds(placeRight(settingsCards_[0], 3, 120));
 
-    // Card 1: MIDI OUTPUT
-    cbSetDrumCh_.setBounds(placeRight(settingsCards_[1], 0, 100));
-    cbSetBendRange_.setBounds(placeRight(settingsCards_[1], 1, 110));
-    cbSetCc_.setBounds(placeRight(settingsCards_[1], 2, 130));
-    btnSetLegato_.setBounds(placeRight(settingsCards_[1], 3, 60));
+    // Card 1: MIDI OUTPUT (loopMIDI Direct Out + Drum Ch + Bend Range + CC)
+    auto loopRow = placeRight(settingsCards_[1], 0, 190);
+    btnRefreshMidi_.setBounds(loopRow.removeFromRight(28));
+    loopRow.removeFromRight(4);
+    cbSetLoopMidi_.setBounds(loopRow);
+    cbSetDrumCh_.setBounds(placeRight(settingsCards_[1], 1, 86));
+    cbSetBendRange_.setBounds(placeRight(settingsCards_[1], 2, 100));
+    cbSetCc_.setBounds(placeRight(settingsCards_[1], 3, 130));
 
     // Card 2: NOTE DETECTION
     cbSetVocalRange_.setBounds(placeRight(settingsCards_[2], 0, 120));
@@ -492,7 +526,7 @@ void DublerAudioProcessorEditor::resized() {
     slSetMinLen_.setBounds(placeRight(settingsCards_[2], 2, 130));
     slSetDrumSens_.setBounds(placeRight(settingsCards_[2], 3, 130));
 
-    // Card 3: PRESETS
+    // Card 3: PRESETS + Legato toggle
     cbSetPreset_.setBounds(placeRight(settingsCards_[3], 0, 170));
     auto actArea = placeRight(settingsCards_[3], 1, 198);
     btnPresetSave_.setBounds(actArea.removeFromLeft(62));
@@ -500,6 +534,7 @@ void DublerAudioProcessorEditor::resized() {
     btnPresetLoad_.setBounds(actArea.removeFromLeft(62));
     actArea.removeFromLeft(6);
     btnPresetReset_.setBounds(actArea);
+    btnSetLegato_.setBounds(placeRight(settingsCards_[3], 3, 60));
 
     // Card 5: GENERAL
     cbSetMode_.setBounds(placeRight(settingsCards_[5], 0, 120));
@@ -936,10 +971,10 @@ void DublerAudioProcessorEditor::drawSettingsView(juce::Graphics& g) {
     drawSetRow(0, 2, "Dry monitor");
     drawSetRow(0, 3, "Calibrate noise");
 
-    drawSetRow(1, 0, "Drum channel (FPC)");
-    drawSetRow(1, 1, "Pitch bend range");
-    drawSetRow(1, 2, "Expression CC");
-    drawSetRow(1, 3, "Legato overlap");
+    drawSetRow(1, 0, "loopMIDI Port");
+    drawSetRow(1, 1, "Drum channel (FPC)");
+    drawSetRow(1, 2, "Pitch bend range");
+    drawSetRow(1, 3, "Expression CC");
 
     int cPct = static_cast<int>(std::lround(processor_.apvts.getRawParameterValue("confidence")->load() * 100.0f));
     int ms = static_cast<int>(std::lround(processor_.apvts.getRawParameterValue("debounceMs")->load()));
@@ -952,11 +987,13 @@ void DublerAudioProcessorEditor::drawSettingsView(juce::Graphics& g) {
     drawSetRow(3, 0, "Current");
     drawSetRow(3, 1, "Actions");
     drawSetRow(3, 2, "Sample rate", juce::String(telem_.sampleRate / 1000.0, 1) + " kHz · " + juce::String(telem_.inputChannels) + " in");
+    drawSetRow(3, 3, "Legato overlap");
 
     // Status Messages card (live dots!)
     const auto& sc = settingsCards_[4];
     bool noSig = (silentTicks_ >= 35);
     bool clip = telem_.clipping;
+    bool loopOpen = processor_.isDirectMidiOpen();
     auto drawStatusLine = [&](int rowIdx, bool active, const juce::Colour& col, const juce::String& title, const juce::String& hint) {
         int ry = sc.getY() + 44 + rowIdx * 28;
         g.setColour(active ? col : kTextDim);
@@ -965,12 +1002,14 @@ void DublerAudioProcessorEditor::drawSettingsView(juce::Graphics& g) {
         g.setFont(juce::Font(juce::FontOptions(12.5f)));
         g.drawText(title, sc.getX() + 34, ry, 160, 20, juce::Justification::centredLeft);
         g.setColour(active ? col : kTextMuted);
-        g.drawText(hint, sc.getRight() - 210, ry, 192, 20, juce::Justification::centredRight);
+        g.drawText(hint, sc.getRight() - 220, ry, 202, 20, juce::Justification::centredRight);
     };
 
-    drawStatusLine(0, noSig, kAmber, "No signal", noSig ? "Check FL Mixer / Mic" : "OK");
+    drawStatusLine(0, noSig, kAmber, "No signal", noSig ? "Check Mic / FL Mixer" : "OK");
     drawStatusLine(1, clip, kRed, "Clipping", clip ? "Lower input gain" : "OK");
-    drawStatusLine(2, true, kGreen, "FL MIDI route", "Wrapper Out Port = 1");
+    drawStatusLine(2, true, loopOpen ? kGreen : kAmber,
+                   loopOpen ? "loopMIDI live" : "No loopMIDI",
+                   loopOpen ? (processor_.getActiveDirectMidiPortName() + " (FL Rec!)") : "Pick port for FL Rec");
     drawStatusLine(3, false, kTextMuted, "Input L / R",
                    juce::String(telem_.leftDb, 0) + " / " + juce::String(telem_.rightDb, 0) + " dB");
 
@@ -993,17 +1032,18 @@ void DublerAudioProcessorEditor::drawSettingsCard(juce::Graphics& g, juce::Recta
 void DublerAudioProcessorEditor::showSetupGuide() {
     juce::AlertWindow::showMessageBoxAsync(
         juce::AlertWindow::InfoIcon,
-        "DublerVox — FL Studio Setup Guide",
-        "1. FL Studio -> Options -> Audio settings:\n"
-        "   Device = FL Studio ASIO (or ASIO4ALL) -> Input = Microphone\n\n"
-        "2. Load DublerVox on a MIXER Track (NOT Channel Rack!):\n"
-        "   Top-right of that Mixer Track -> Input dropdown -> In 1 (or Mic)\n\n"
-        "3. Windows Settings -> Privacy & security -> Microphone:\n"
-        "   Enable 'Let desktop apps access your microphone'.\n\n"
-        "4. MIDI Routing (NO loopMIDI needed):\n"
-        "   DublerVox Gear Icon -> Settings -> MIDI Output Port = 1\n"
-        "   Synth / FPC Gear Icon -> Settings -> MIDI Input Port = 1\n\n"
-        "5. Click 'REC MIDI', sing/beatbox, then click 'Drag MIDI' to export .mid!");
+        "DublerVox — FL Studio Red Record Button (Real-Time Piano Roll)",
+        "1. Open loopMIDI on Windows -> create port named: DublerMIDI\n\n"
+        "2. In DublerVox.exe (Standalone):\n"
+        "   - Top 'Options -> Audio/MIDI Settings' -> pick your Microphone (128/256 buf)\n"
+        "   - Inside DublerVox 'Settings -> MIDI OUTPUT -> loopMIDI Port': pick 'DublerMIDI'\n"
+        "   (Tip: click the refresh icon if you opened loopMIDI after launching DublerVox!)\n\n"
+        "3. In FL Studio:\n"
+        "   - Press F10 (MIDI Settings) -> Input -> select 'DublerMIDI' -> Enable!\n"
+        "   - Select any Synth / Piano / FPC in Channel Rack\n"
+        "   - Press FL Studio's RED RECORD BUTTON -> Play -> Sing or Beatbox!\n"
+        "   - Notes record LIVE straight into the active Pattern's Piano Roll!\n\n"
+        "4. Also works inside DublerVox.vst3 via 'REC MIDI' -> 'Drag MIDI'!");
 }
 
 void DublerAudioProcessorEditor::handleSavePreset() {

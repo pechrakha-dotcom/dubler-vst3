@@ -10,6 +10,21 @@ DublerAudioProcessor::DublerAudioProcessor()
     monoBlock_.reserve(4096);
     scratchEvents_.reserve(64);
     recEvents_.reserve(2048);
+    if (isStandalone()) {
+        autoConnectLoopMidi();
+    }
+}
+
+bool DublerAudioProcessor::selectDirectMidiPort(int index) {
+    bool ok = directMidi_.openPortByIndex(index);
+    savedMidiPortName_ = ok ? directMidi_.getActivePortName() : juce::String{};
+    return ok;
+}
+
+bool DublerAudioProcessor::autoConnectLoopMidi() {
+    bool ok = directMidi_.autoConnectPreferred();
+    if (ok) savedMidiPortName_ = directMidi_.getActivePortName();
+    return ok;
 }
 
 juce::StringArray DublerAudioProcessor::getPresetNames() {
@@ -392,6 +407,13 @@ void DublerAudioProcessor::pushMidiEvent(const dubler::MidiEvent& ev,
     }
 }
 
+void DublerAudioProcessor::emitMidiEvent(const dubler::MidiEvent& ev,
+                                         juce::MidiBuffer& midiOut, int samplePos) {
+    pushMidiEvent(ev, midiOut, samplePos);
+    directMidi_.push(ev);
+    recordMidiEvent(ev);
+}
+
 void DublerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) {
     juce::ScopedNoDenormals noDenormals;
     const int numSamples = buffer.getNumSamples();
@@ -420,29 +442,24 @@ void DublerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     if (p.engineMode != lastEngineMode_) {
         if (p.engineMode == 1) tracker_.reset(scratchEvents_);
         else if (p.engineMode == 0) beatbox_.reset(scratchEvents_);
-        for (const auto& ev : scratchEvents_) {
-            pushMidiEvent(ev, midiMessages, 0);
-            recordMidiEvent(ev);
-        }
+        for (const auto& ev : scratchEvents_) emitMidiEvent(ev, midiMessages, 0);
         scratchEvents_.clear();
         lastEngineMode_ = p.engineMode;
     }
 
-    // Handle Panic (also clears active test/drum pulses & stale telemetry)
+    // Handle Panic (also clears active test/drum pulses, loopMIDI & stale telemetry)
     if (panicRequested_.exchange(false, std::memory_order_relaxed)) {
         tracker_.reset(scratchEvents_);
         beatbox_.reset(scratchEvents_);
         testNoteSamplesLeft_ = 0;
         manualDrumSamplesLeft_ = 0;
-        for (const auto& ev : scratchEvents_) {
-            pushMidiEvent(ev, midiMessages, 0);
-            recordMidiEvent(ev);
-        }
+        for (const auto& ev : scratchEvents_) emitMidiEvent(ev, midiMessages, 0);
         scratchEvents_.clear();
         for (int ch = 1; ch <= 16; ++ch) {
             midiMessages.addEvent(juce::MidiMessage::pitchWheel(ch, 8192), 0);
             midiMessages.addEvent(juce::MidiMessage::allNotesOff(ch), 0);
         }
+        directMidi_.pushPanic();
         tActiveNote_.store(-1, std::memory_order_relaxed);
         tChordLow_.store(0, std::memory_order_relaxed);
         tChordHigh_.store(0, std::memory_order_relaxed);
@@ -461,21 +478,15 @@ void DublerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     // Test C4 button
     if (testNoteRequested_.exchange(false, std::memory_order_relaxed)) {
         if (testNoteSamplesLeft_ > 0) {
-            dubler::MidiEvent offEv{dubler::MidiEvent::Kind::NoteOff, testNoteChannel_, 60, 0, 0, 0, 0};
-            pushMidiEvent(offEv, midiMessages, 0);
-            recordMidiEvent(offEv);
+            emitMidiEvent({dubler::MidiEvent::Kind::NoteOff, testNoteChannel_, 60, 0, 0, 0, 0}, midiMessages, 0);
         }
         testNoteChannel_ = p.midiChannel;
-        dubler::MidiEvent onEv{dubler::MidiEvent::Kind::NoteOn, testNoteChannel_, 60, 100, 0, 0, 0};
-        pushMidiEvent(onEv, midiMessages, 0);
-        recordMidiEvent(onEv);
+        emitMidiEvent({dubler::MidiEvent::Kind::NoteOn, testNoteChannel_, 60, 100, 0, 0, 0}, midiMessages, 0);
         testNoteSamplesLeft_ = static_cast<int>(currentSampleRate_ * 0.28);
     } else if (testNoteSamplesLeft_ > 0) {
         testNoteSamplesLeft_ -= numSamples;
         if (testNoteSamplesLeft_ <= 0) {
-            dubler::MidiEvent offEv{dubler::MidiEvent::Kind::NoteOff, testNoteChannel_, 60, 0, 0, 0, 0};
-            pushMidiEvent(offEv, midiMessages, 0);
-            recordMidiEvent(offEv);
+            emitMidiEvent({dubler::MidiEvent::Kind::NoteOff, testNoteChannel_, 60, 0, 0, 0, 0}, midiMessages, 0);
             testNoteSamplesLeft_ = 0;
         }
     }
@@ -484,24 +495,18 @@ void DublerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     int manualKind = manualDrumRequest_.exchange(0, std::memory_order_relaxed);
     if (manualKind > 0) {
         if (manualDrumSamplesLeft_ > 0) {
-            dubler::MidiEvent offEv{dubler::MidiEvent::Kind::NoteOff, manualDrumCh_, manualDrumNote_, 0, 0, 0, 0};
-            pushMidiEvent(offEv, midiMessages, 0);
-            recordMidiEvent(offEv);
+            emitMidiEvent({dubler::MidiEvent::Kind::NoteOff, manualDrumCh_, manualDrumNote_, 0, 0, 0, 0}, midiMessages, 0);
         }
         manualDrumCh_ = p.drumChannel;
         manualDrumNote_ = (manualKind == 1) ? p.kickNote : ((manualKind == 2) ? p.snareNote : p.hihatNote);
-        dubler::MidiEvent onEv{dubler::MidiEvent::Kind::NoteOn, manualDrumCh_, manualDrumNote_, 112, 0, 0, 0};
-        pushMidiEvent(onEv, midiMessages, 0);
-        recordMidiEvent(onEv);
+        emitMidiEvent({dubler::MidiEvent::Kind::NoteOn, manualDrumCh_, manualDrumNote_, 112, 0, 0, 0}, midiMessages, 0);
         manualDrumSamplesLeft_ = static_cast<int>(currentSampleRate_ * 0.06);
         tLastDrumKind_.store(manualKind, std::memory_order_relaxed);
         tDrumSeq_.fetch_add(1, std::memory_order_relaxed);
     } else if (manualDrumSamplesLeft_ > 0) {
         manualDrumSamplesLeft_ -= numSamples;
         if (manualDrumSamplesLeft_ <= 0) {
-            dubler::MidiEvent offEv{dubler::MidiEvent::Kind::NoteOff, manualDrumCh_, manualDrumNote_, 0, 0, 0, 0};
-            pushMidiEvent(offEv, midiMessages, 0);
-            recordMidiEvent(offEv);
+            emitMidiEvent({dubler::MidiEvent::Kind::NoteOff, manualDrumCh_, manualDrumNote_, 0, 0, 0, 0}, midiMessages, 0);
             manualDrumSamplesLeft_ = 0;
         }
     }
@@ -593,8 +598,7 @@ void DublerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
             }
 
             for (const auto& ev : scratchEvents_) {
-                pushMidiEvent(ev, midiMessages, 0);
-                recordMidiEvent(ev);
+                emitMidiEvent(ev, midiMessages, 0);
             }
 
             uint64_t lowMask = 0, highMask = 0;
@@ -662,6 +666,7 @@ juce::AudioProcessorEditor* DublerAudioProcessor::createEditor() {
 
 void DublerAudioProcessor::getStateInformation(juce::MemoryBlock& destData) {
     auto state = apvts.copyState();
+    state.setProperty("directMidiPort", savedMidiPortName_, nullptr);
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
     copyXmlToBinary(*xml, destData);
 }
@@ -669,7 +674,12 @@ void DublerAudioProcessor::getStateInformation(juce::MemoryBlock& destData) {
 void DublerAudioProcessor::setStateInformation(const void* data, int sizeInBytes) {
     std::unique_ptr<juce::XmlElement> xmlState(getXmlFromBinary(data, sizeInBytes));
     if (xmlState != nullptr && xmlState->hasTagName(apvts.state.getType())) {
-        apvts.replaceState(juce::ValueTree::fromXml(*xmlState));
+        auto vt = juce::ValueTree::fromXml(*xmlState);
+        savedMidiPortName_ = vt.getProperty("directMidiPort").toString();
+        apvts.replaceState(vt);
+        if (savedMidiPortName_.isNotEmpty()) {
+            directMidi_.openPortByName(savedMidiPortName_);
+        }
     }
 }
 
